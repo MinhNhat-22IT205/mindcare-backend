@@ -4,11 +4,11 @@ from django.utils import timezone
 from mindcare.api.common import (api, body, boolean, choice, decrypt,
                                  fail, invalidate_sources, owned, page, parse_uuid,
                                  rate_limit, respond, text_value)
-from mindcare.api.records import CHECKIN_FIELDS, checkin_fields
+from mindcare.api.records import CHECKIN_FIELDS, checkin_fields, nonempty_checkin
 from mindcare.chat_contract import PIPELINE_VERSION
 from mindcare.models import (AnalysisReport, AnalysisSource, ChatMessage, ChatSession,
-                             CheckIn)
-from mindcare.services.chat import public_metadata, send_message
+                             CheckIn, User)
+from mindcare.services.chat import public_metadata, reconcile_message, send_message
 
 
 def session_data(item):
@@ -61,12 +61,14 @@ def session_detail(request, session_id):
     data = body(request, {'title', 'followup_enabled'})
     if not data:
         fail(422, 'VALIDATION_ERROR')
-    if 'title' in data:
-        item.title = text_value(data['title'], 'title', 120, blank=True)
-    if 'followup_enabled' in data:
-        item.state_json = {**item.state_json,
-                           'followup_enabled': boolean(data['followup_enabled'], 'followup_enabled')}
-    item.save(update_fields=['title', 'state_json', 'updated_at'])
+    with transaction.atomic():
+        item = ChatSession.objects.select_for_update().get(pk=item.pk)
+        if 'title' in data:
+            item.title = text_value(data['title'], 'title', 120, blank=True)
+        if 'followup_enabled' in data:
+            item.state_json = {**item.state_json,
+                               'followup_enabled': boolean(data['followup_enabled'], 'followup_enabled')}
+        item.save(update_fields=['title', 'state_json', 'updated_at'])
     return respond(request, session_data(item))
 
 
@@ -94,6 +96,7 @@ def messages(request, session_id):
         more = len(rows) > limit
         rows = rows[:limit]
         return respond(request, {'items': [{'id': str(m.id), 'role': m.role,
+                                            'reply_to_message_id': str(m.reply_to_message_id) if m.reply_to_message_id else None,
                                             'message_type': m.message_type,
                                             'content': decrypt(m.content),
                                             'metadata': public_metadata(m), 'created_at': m.created_at}
@@ -111,6 +114,15 @@ def messages(request, session_id):
     return respond(request, result, 201)
 
 
+@api({'GET', 'POST'}, {'user'})
+def request_status(request, session_id, client_id):
+    client_id = text_value(client_id, 'client_message_id', 128)
+    if request.method == 'POST':
+        body(request, set())
+    return respond(request, reconcile_message(request.api_user, session_id, client_id,
+                                               recover=request.method == 'POST'))
+
+
 @api({'PATCH'}, {'user'})
 def feedback(request, message_id):
     item = get_message(request.api_user, message_id)
@@ -123,10 +135,12 @@ def feedback(request, message_id):
         boolean(data['helpful'], 'helpful')
     if 'recommendation_status' in data:
         choice(data['recommendation_status'], {'saved', 'tried', 'skipped', 'none'})
-    item.metadata = {**item.metadata, 'feedback': {**item.metadata.get('feedback', {}), **data,
-                                                'user_feedback_at': timezone.now().isoformat()}}
-    item.save(update_fields=['metadata'])
-    return respond(request, {'message_id': str(item.id), 'feedback': data})
+    with transaction.atomic():
+        item = ChatMessage.objects.select_for_update().get(pk=item.pk)
+        item.metadata = {**item.metadata, 'feedback': {**item.metadata.get('feedback', {}), **data,
+                                                    'user_feedback_at': timezone.now().isoformat()}}
+        item.save(update_fields=['metadata'])
+    return respond(request, {'message_id': str(item.id), 'feedback': item.metadata['feedback']})
 
 
 @api({'POST'}, {'user'})
@@ -138,6 +152,7 @@ def confirm_checkin(request, message_id):
     data = body(request, CHECKIN_FIELDS | {'checkin_date', 'confirm'}, {'confirm'})
     confirm = boolean(data['confirm'], 'confirm')
     with transaction.atomic():
+        User.objects.select_for_update().get(pk=request.api_user.pk)
         message = ChatMessage.objects.select_for_update().get(pk=message.pk)
         if message.metadata.get('proposal_status') in {'confirmed', 'rejected'}:
             fail(409, 'PROPOSAL_ALREADY_HANDLED')
@@ -149,10 +164,12 @@ def confirm_checkin(request, message_id):
         day = parse_date(data.get('checkin_date', proposal.get('checkin_date')))
         if day > local_today(request.api_user):
             fail(422, 'INVALID_FACT')
-        fields = checkin_fields({k: v for k, v in data.items() if k in CHECKIN_FIELDS})
+        proposed_fields = {k: v for k, v in proposal.items() if k in CHECKIN_FIELDS}
+        fields = checkin_fields({**proposed_fields, **{k: v for k, v in data.items() if k in CHECKIN_FIELDS}})
         if not fields:
             fail(422, 'INVALID_FACT')
-        item, created = CheckIn.objects.get_or_create(user=request.api_user, checkin_date=day,
+        nonempty_checkin(fields)
+        item, created = CheckIn.objects.select_for_update().get_or_create(user=request.api_user, checkin_date=day,
                                                        defaults={'recorded_at': timezone.now(), **fields})
         if not created:
             for field, value in fields.items():
@@ -160,6 +177,7 @@ def confirm_checkin(request, message_id):
                     fail(409, 'CONFLICT_WITH_EXISTING_CHECKIN')
                 setattr(item, field, value)
             item.save(update_fields=[*fields, 'updated_at'])
+            invalidate_sources('check_in', [item.pk])
         message.metadata = {**message.metadata, 'proposal_status': 'confirmed',
                             'confirmed_at': timezone.now().isoformat()}
         message.save(update_fields=['metadata'])

@@ -1,14 +1,22 @@
 from collections import Counter
-from datetime import timedelta
+import logging
+from datetime import datetime, time, timedelta
 from statistics import mean
+from zoneinfo import ZoneInfo
 
 from django.utils import timezone
 from django.conf import settings
 from django.utils.module_loading import import_string
+from django.db import transaction
+from django.db.models import Case, IntegerField, Max, Value, When
 
-from mindcare.api.common import (api, body, choice, consent, date_range, fail,
+from mindcare.api.common import (APIError, api, body, choice, consent, date_range, fail,
                                  local_today, owned, page, parse_datetime, rate_limit, respond)
-from mindcare.models import AnalysisReport, AnalysisRun, CheckIn, Notification
+from mindcare.models import AnalysisReport, AnalysisRun, CheckIn, Notification, User
+from mindcare.services.analysis_errors import ReportAnalysisError
+
+
+logger = logging.getLogger(__name__)
 
 
 def latest_run(user, analysis_type='deep'):
@@ -18,14 +26,23 @@ def latest_run(user, analysis_type='deep'):
 
 
 def report_consent_valid(run):
-    for field, scope in (('check_in', 'ai_checkin'), ('journal', 'ai_journal'), ('chat_message', 'ai_chat')):
-        if run.sources.filter(**{f'{field}__isnull': False}).exists() and not consent(run.user, scope):
+    flags = run.sources.aggregate(
+        denied_checkin=Max(Case(When(check_in__allow_ai_personalize=False, then=Value(1)), default=Value(0), output_field=IntegerField())),
+        denied_journal=Max(Case(When(journal__allow_ai_ref=False, then=Value(1)), default=Value(0), output_field=IntegerField())),
+        has_checkin=Max(Case(When(check_in__isnull=False, then=Value(1)), default=Value(0), output_field=IntegerField())),
+        has_journal=Max(Case(When(journal__isnull=False, then=Value(1)), default=Value(0), output_field=IntegerField())),
+        has_chat=Max(Case(When(chat_message__isnull=False, then=Value(1)), default=Value(0), output_field=IntegerField())),
+    )
+    if flags['denied_checkin'] or flags['denied_journal']:
+        return False
+    for key, scope in (('has_checkin', 'ai_checkin'), ('has_journal', 'ai_journal'), ('has_chat', 'ai_chat')):
+        if flags[key] and not consent(run.user, scope):
             return False
     return True
 
 
-def report_data(run):
-    if not report_consent_valid(run):
+def report_data(run, *, consent_checked=False):
+    if not consent_checked and not report_consent_valid(run):
         fail(403, 'CONSENT_REQUIRED')
     if run.status in ('queued', 'running'):
         fail(409, 'RESULT_NOT_READY')
@@ -36,6 +53,7 @@ def report_data(run):
     except AnalysisReport.DoesNotExist:
         fail(409, 'REPORT_MISSING')
     return {'run_id': str(run.id), 'status': run.status, 'is_current': run.status == 'completed',
+            'completed_at': run.completed_at, 'model_version': run.model_version,
             'period': {'start': run.period_start, 'end': run.period_end},
             'sufficiency': {'status': run.sufficiency_status,
                             'observed_days': run.data_quality.get('observed_days')},
@@ -103,7 +121,8 @@ def run_metadata(run):
     return {'id': str(run.id), 'analysis_type': run.analysis_type, 'status': run.status,
             'sufficiency_status': run.sufficiency_status, 'period_start': run.period_start,
             'period_end': run.period_end, 'created_at': run.created_at,
-            'completed_at': run.completed_at}
+            'completed_at': run.completed_at,
+            'failure_code': run.data_quality.get('failure_code', 'ANALYSIS_FAILED') if run.status == 'failed' else None}
 
 
 @api({'GET', 'POST'}, {'user'})
@@ -118,11 +137,20 @@ def analysis_runs(request):
         if status:
             queryset = queryset.filter(status=choice(status, {'queued', 'running', 'completed', 'failed', 'outdated'}, 'status'))
         return respond(request, page(request, queryset, run_metadata))
-    data = body(request, {'analysis_type', 'period_start', 'period_end'},
-                {'analysis_type', 'period_start', 'period_end'})
+    data = body(request, {'analysis_type', 'period_start', 'period_end', 'window_days'}, {'analysis_type'})
     rate_limit(request, 'analysis', 5, 3600, str(user.id))
     choice(data['analysis_type'], {'deep'}, 'analysis_type')
-    start, end = parse_datetime(data['period_start']), parse_datetime(data['period_end'])
+    if 'window_days' in data:
+        if ('period_start' in data or 'period_end' in data
+                or type(data['window_days']) is not int or data['window_days'] not in (7, 30)):
+            fail(422, 'INVALID_PERIOD')
+        start = datetime.combine(local_today(user) - timedelta(days=data['window_days'] - 1),
+                                 time.min, tzinfo=ZoneInfo(user.timezone))
+        end = timezone.now()
+    else:
+        if 'period_start' not in data or 'period_end' not in data:
+            fail(422, 'INVALID_PERIOD')
+        start, end = parse_datetime(data['period_start']), parse_datetime(data['period_end'])
     if start >= end or end > timezone.now() + timedelta(minutes=5) or end - start > timedelta(days=90):
         fail(422, 'INVALID_PERIOD')
     if not any(consent(user, scope) for scope in ('ai_checkin', 'ai_journal', 'ai_chat')):
@@ -130,18 +158,39 @@ def analysis_runs(request):
     enqueue_path = getattr(settings, 'MINDCARE_ANALYSIS_ENQUEUE', '')
     if not enqueue_path:
         fail(503, 'JOB_QUEUE_UNAVAILABLE')
-    if AnalysisRun.objects.filter(user=user, analysis_type='deep', status__in=('queued', 'running'),
-                                  period_start=start, period_end=end,
-                                  pipeline_version=settings.MINDCARE_PIPELINE_VERSION).exists():
-        fail(409, 'RUN_IN_PROGRESS')
-    run = AnalysisRun.objects.create(user=user, analysis_type='deep', status='queued',
-        trigger_source='on_demand', period_start=start, period_end=end,
-        sufficiency_status='pending', pipeline_version=settings.MINDCARE_PIPELINE_VERSION)
+    if enqueue_path == 'mindcare.services.analysis_jobs.enqueue':
+        from mindcare.services.analysis_jobs import validate_configuration
+        try:
+            validate_configuration()
+        except ReportAnalysisError as error:
+            fail(503, error.code)
+    run = None
     try:
-        import_string(enqueue_path)(str(run.id))
-    except Exception:
-        run.status = 'failed'
-        run.save(update_fields=['status'])
+        with transaction.atomic():
+            User.objects.select_for_update().get(id=user.id)
+            # Each user has at most one active deep request, including double clicks
+            # whose period_end differs by milliseconds.
+            if AnalysisRun.objects.filter(user=user, analysis_type='deep',
+                                          status__in=('queued', 'running')).exists():
+                fail(409, 'RUN_IN_PROGRESS')
+            run = AnalysisRun.objects.create(user=user, analysis_type='deep', status='queued',
+                trigger_source='on_demand', period_start=start, period_end=end,
+                sufficiency_status='pending', pipeline_version=settings.MINDCARE_PIPELINE_VERSION)
+            transaction.on_commit(lambda: import_string(enqueue_path)(str(run.id)))
+    except ReportAnalysisError as error:
+        if run:
+            AnalysisRun.objects.filter(id=run.id, status='queued').update(status='failed', completed_at=timezone.now(),
+                                                        data_quality={'failure_code': error.code})
+        fail(503, error.code)
+    except APIError:
+        raise
+    except Exception as error:
+        logger.warning('AI report submission failed request_id=%s error_type=%s sqlstate=%s',
+                       request.request_id, type(error).__name__,
+                       getattr(error.__cause__, 'sqlstate', None))
+        if run:
+            AnalysisRun.objects.filter(id=run.id, status='queued').update(status='failed', completed_at=timezone.now(),
+                                                        data_quality={'failure_code': 'JOB_QUEUE_UNAVAILABLE'})
         fail(503, 'JOB_QUEUE_UNAVAILABLE')
     run.refresh_from_db(fields=['status'])
     return respond(request, {'run_id': str(run.id), 'analysis_type': 'deep', 'status': run.status,
@@ -175,7 +224,7 @@ def latest_report(request):
     run = latest_run(request.api_user, kind)
     if not run:
         return respond(request, None)
-    return respond(request, {'run_id': str(run.id), 'analysis_type': kind,
+    return respond(request, {**report_data(run, consent_checked=True), 'analysis_type': kind,
                              'summary': run.report.summary, 'concern_level': run.report.concern_level,
                              'report_url': f'/api/v1/me/analysis-runs/{run.id}/report'})
 

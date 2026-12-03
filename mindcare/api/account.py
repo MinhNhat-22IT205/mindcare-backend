@@ -17,7 +17,8 @@ from mindcare.api.common import (api, body, boolean, choice, consent,
                                  text_value, token_for, valid_timezone, decrypt)
 from mindcare.models import (AlertDelivery, AnalysisReport, AnalysisRun, AnalysisSource, ChatMessage,
                              ChatSession, CheckIn, JournalEntry, Notification,
-                             SafetyAlert, SafetyPlan, TrustedContact, User, UserConsent)
+                             SafetyAlert, SafetyPlan, TrustedContact, User, UserConsent,
+                             CommunityPost, CommunityReply, CommunityReport, CommunityPreferences, CommunityHiddenPost)
 
 
 def public_user(user):
@@ -171,11 +172,18 @@ def data_export(request):
         fail(422, 'VALIDATION_ERROR')
     include_chat = request.GET.get('include_chat', 'true') == 'true'
     include_reports = request.GET.get('include_reports', 'true') == 'true'
-    payload = {'version': 1, 'exported_at': timezone.now(), 'user': public_user(user),
+    from mindcare.api.records import journal_data
+    payload = {'version': 2, 'exported_at': timezone.now(), 'user': public_user(user),
                'check_ins': list(CheckIn.objects.filter(user=user).values()),
-               'journals': [{'id': item.id, 'content': decrypt(item.content),
-                             'experienced_at': item.experienced_at}
-                            for item in JournalEntry.objects.filter(user=user)],
+               'journals': [journal_data(item) for item in JournalEntry.objects.filter(user=user)],
+               'community_posts': list(CommunityPost.objects.filter(user=user).values(
+                   'id', 'alias', 'title', 'content', 'topic', 'replies_allowed', 'status', 'created_at', 'updated_at')),
+               'community_replies': list(CommunityReply.objects.filter(user=user).values(
+                   'id', 'post_id', 'alias', 'content', 'status', 'created_at', 'updated_at')),
+               'community_reports': list(CommunityReport.objects.filter(user=user).values(
+                   'id', 'post_id', 'reply_id', 'reason', 'status', 'created_at')),
+               'community_preferences': list(CommunityPreferences.objects.filter(user=user).values('blocked_topics')),
+               'community_hidden_posts': list(CommunityHiddenPost.objects.filter(user=user).values_list('post_id', flat=True)),
                'consents': list(UserConsent.objects.filter(user=user).values()),
                'trusted_contacts': [{'id': item.id, 'display_name': item.display_name,
                                      'relationship': item.relationship, 'contact_type': item.contact_type,
@@ -197,6 +205,12 @@ def data_export(request):
                                      'content': decrypt(m.content), 'created_at': m.created_at}
                                     for m in ChatMessage.objects.filter(session__user=user)]
     if include_reports:
+        from mindcare.services.input_analysis import review_data
+        payload['input_reviews'] = [{**review_data(run),
+            'answer': decrypt(run.data_quality['input_review']['answer_encrypted'])
+                      if run.data_quality['input_review'].get('answer_encrypted') else None}
+            for run in AnalysisRun.objects.filter(user=user, analysis_type='light')
+            if 'input_review' in run.data_quality]
         payload['analysis_runs'] = list(AnalysisRun.objects.filter(user=user).values(
             'id', 'analysis_type', 'status', 'period_start', 'period_end'))
         payload['analysis_reports'] = list(AnalysisReport.objects.filter(analysis_run__user=user).values(

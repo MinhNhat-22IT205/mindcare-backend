@@ -19,6 +19,11 @@ from mindcare.services.safety import screen_chat_message
 class LightAnalysisService:
     """Rule-based sufficiency and change detection; never invents missing values."""
 
+    @staticmethod
+    def analyze_input(record):
+        from mindcare.services.input_analysis import analyze_input
+        return analyze_input(record)
+
     @classmethod
     def screen_message(cls, message: ChatMessage, detector=None):
         # Safety screening is per-message and runs even when no light batch is due.
@@ -50,11 +55,11 @@ class LightAnalysisService:
         if not any(consent(user, scope) for scope in ('ai_checkin', 'ai_journal', 'ai_chat')):
             raise PermissionError('Analysis requires a current source consent.')
         checkins = list(CheckIn.objects.filter(
-            user=user, recorded_at__gte=prior_start, recorded_at__lt=now
+            user=user, allow_ai_personalize=True, recorded_at__gte=prior_start, recorded_at__lt=now
         ).order_by('recorded_at')) if consent(user, 'ai_checkin') else []
         recent = [item for item in checkins if item.recorded_at >= start]
         journals = list(JournalEntry.objects.filter(
-            user=user, experienced_at__gte=start, experienced_at__lte=now
+            user=user, allow_ai_ref=True, experienced_at__gte=start, experienced_at__lte=now
         ).order_by('experienced_at')) if consent(user, 'ai_journal') else []
         messages = list(ChatMessage.objects.filter(
             session__user=user, created_at__gte=start, created_at__lte=now

@@ -94,6 +94,7 @@ class APITests(TestCase):
         self.assertEqual(run.status, 'outdated')
 
     def test_journal_ciphertext_and_delete_report(self):
+        CheckIn.objects.create(user=self.user, checkin_date=timezone.localdate(), recorded_at=timezone.now(), mood_level=6, stress_level=4)
         response = self.call('post', '/api/v1/me/journals', {'content': 'Very private journal'}, self.user)
         self.assertEqual(response.status_code, 201)
         journal = JournalEntry.objects.get(user=self.user)
@@ -121,6 +122,7 @@ class APITests(TestCase):
         self.assertEqual(self.call('patch', f'/api/v1/admin/users/{self.admin.id}',
                                    {'status': 'inactive'}, self.admin).status_code, 409)
 
+    @override_settings(MINDCARE_ANALYSIS_ENQUEUE='')
     def test_analysis_request_does_not_create_stuck_queue(self):
         response = self.call('post', '/api/v1/me/consents', {
             'scope': 'ai_checkin', 'action': 'grant', 'policy_version': 'v1'}, self.user)
@@ -340,8 +342,8 @@ class RouteContractTests(SimpleTestCase):
     def test_every_documented_api_resolves(self):
         doc = (Path(settings.BASE_DIR) / 'API_Doc.md').read_text(encoding='utf-8')
         overview = doc.split('## 6. Đặc tả API chi tiết')[0]
-        routes = re.findall(r'API-\d+.*?\*\*(GET|POST|PATCH|PUT|DELETE)\*\*.*?(/(?:auth|me|support|admin|trusted-contact)[^ `|]*)', overview)
-        self.assertEqual(len(routes), 67)
+        routes = re.findall(r'API-\d+.*?\*\*(GET|POST|PATCH|PUT|DELETE)\*\*.*?(/(?:auth|me|support|admin|trusted-contact|community)[^ `|]*)', overview)
+        self.assertEqual(len(routes), 88)
         for method, path in routes:
             sample = re.sub(r'\{\w+\}', '11111111-1111-4111-8111-111111111111', path)
             with self.subTest(method=method, path=path):
@@ -355,7 +357,7 @@ class RouteContractTests(SimpleTestCase):
             for method, operation in path_item.items()
             if method in {'get', 'post', 'put', 'patch', 'delete'}
         ]
-        self.assertEqual(len(operations), 67)
+        self.assertEqual(len(operations), 90)
         for operation in operations:
             method = operation['operationId'].split('_', 1)[0]
             if method in {'post', 'put', 'patch'}:

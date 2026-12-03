@@ -47,6 +47,11 @@ class CheckIn(models.Model):
     energy_level = models.IntegerField(null=True, blank=True)
     sleep_hours = models.FloatField(null=True, blank=True)
     note = models.TextField(blank=True)
+    mood_label = models.CharField(max_length=64, blank=True)
+    stress_label = models.CharField(max_length=64, blank=True)
+    sleep_quality = models.CharField(max_length=16, blank=True)
+    emotions = models.JSONField(default=list)
+    allow_ai_personalize = models.BooleanField(default=True)
     recorded_at = models.DateTimeField()
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -72,12 +77,25 @@ class JournalEntry(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='journal_entries')
     content = models.TextField()
+    title = models.CharField(max_length=255, blank=True)
+    tag = models.CharField(max_length=64, blank=True)
+    emotions = models.JSONField(default=list)
+    mood_score = models.PositiveSmallIntegerField(null=True, blank=True)
+    image_data = models.TextField(blank=True)  # Encrypted, validated raster data URL.
+    allow_ai_ref = models.BooleanField(default=True)
+    ai_estimate_label = models.CharField(max_length=128, blank=True)
+    ai_estimate_score = models.PositiveSmallIntegerField(null=True, blank=True)
+    ai_estimate_model = models.CharField(max_length=128, blank=True)
     experienced_at = models.DateTimeField()
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         db_table = 'journal_entries'
+        constraints = [models.CheckConstraint(
+            condition=Q(mood_score__isnull=True) | Q(mood_score__gte=0, mood_score__lte=10),
+            name='journal_mood_score_range',
+        )]
 
 
 class TrustedContact(models.Model):
@@ -262,3 +280,91 @@ class Notification(models.Model):
 
     class Meta:
         db_table = 'notifications'
+
+
+class CommunityPost(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='community_posts')
+    alias = models.CharField(max_length=32)
+    title = models.CharField(max_length=160, blank=True)
+    content = models.TextField()
+    topic = models.CharField(max_length=32)
+    replies_allowed = models.BooleanField(default=True)
+    status = models.CharField(max_length=16, default='published')
+    content_warning = models.CharField(max_length=240, blank=True)
+    moderated_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL,
+                                     related_name='moderated_community_posts')
+    moderation_note = models.CharField(max_length=1000, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'community_posts'
+        indexes = [models.Index(fields=['status', '-created_at'], name='community_posts_feed')]
+        constraints = [models.CheckConstraint(condition=Q(status__in=['published', 'hidden']),
+                                              name='community_post_status')]
+
+
+class CommunityReply(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    post = models.ForeignKey(CommunityPost, on_delete=models.CASCADE, related_name='replies')
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='community_replies')
+    alias = models.CharField(max_length=32)
+    content = models.TextField()
+    status = models.CharField(max_length=16, default='published')
+    moderated_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL,
+                                     related_name='moderated_community_replies')
+    moderation_note = models.CharField(max_length=1000, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'community_replies'
+        indexes = [models.Index(fields=['post', 'created_at'], name='community_replies_post')]
+        constraints = [models.CheckConstraint(condition=Q(status__in=['published', 'hidden']),
+                                              name='community_reply_status')]
+
+
+class CommunityPreferences(models.Model):
+    user = models.OneToOneField(User, primary_key=True, on_delete=models.CASCADE,
+                                related_name='community_preferences')
+    blocked_topics = models.JSONField(default=list)
+
+    class Meta:
+        db_table = 'community_preferences'
+
+
+class CommunityHiddenPost(models.Model):
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='hidden_community_posts')
+    post = models.ForeignKey(CommunityPost, on_delete=models.CASCADE, related_name='hidden_by')
+
+    class Meta:
+        db_table = 'community_hidden_posts'
+        constraints = [models.UniqueConstraint(fields=['user', 'post'], name='community_hidden_unique')]
+
+
+class CommunityReport(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='community_reports')
+    post = models.ForeignKey(CommunityPost, null=True, blank=True, on_delete=models.CASCADE,
+                             related_name='reports')
+    reply = models.ForeignKey(CommunityReply, null=True, blank=True, on_delete=models.CASCADE,
+                              related_name='reports')
+    reason = models.CharField(max_length=1000)
+    status = models.CharField(max_length=16, default='open')
+    created_at = models.DateTimeField(auto_now_add=True)
+    resolved_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = 'community_reports'
+        constraints = [
+            models.CheckConstraint(condition=(Q(post__isnull=False, reply__isnull=True) |
+                                              Q(post__isnull=True, reply__isnull=False)),
+                                   name='community_report_one_target'),
+            models.UniqueConstraint(fields=['user', 'post'], condition=Q(post__isnull=False),
+                                    name='community_post_report_unique'),
+            models.UniqueConstraint(fields=['user', 'reply'], condition=Q(reply__isnull=False),
+                                    name='community_reply_report_unique'),
+            models.CheckConstraint(condition=Q(status__in=['open', 'resolved']),
+                                   name='community_report_status'),
+        ]

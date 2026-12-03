@@ -46,6 +46,21 @@ def _body_example(method: str, path: str) -> dict[str, Any] | None:
     if method not in {"post", "put", "patch"}:
         return None
 
+    if path.startswith('/community') or path.startswith('/admin/community'):
+        if path == '/community/preferences':
+            return {'blocked_topics': ['Công việc']}
+        if path.endswith('/report'):
+            return {'reason': 'Nội dung cần người quản lý xem xét.'}
+        if path.endswith('/hide'):
+            return {}
+        if path.startswith('/admin/community/reports/'):
+            return {'status': 'resolved'}
+        if path.startswith('/admin/community/'):
+            return {'status': 'hidden', 'reason': 'Quyết định sau khi xem xét nội dung.'}
+        if '/replies' in path:
+            return {'content': 'Mình lắng nghe bạn.'}
+        return {'title': 'Một ngày của mình', 'content': 'Hôm nay mình muốn chia sẻ...', 'topic': 'Cảm xúc', 'replies_allowed': True}
+
     examples: dict[tuple[str, str], dict[str, Any]] = {
         ("post", "/auth/register"): {
             "email": "swagger@example.com",
@@ -88,13 +103,16 @@ def _body_example(method: str, path: str) -> dict[str, Any] | None:
             "energy_level": 6,
             "sleep_hours": 7.5,
             "note": "Hôm nay tôi cảm thấy khá ổn.",
+            "mood_label": "Vui", "stress_label": "Nhẹ", "sleep_quality": "good",
+            "emotions": ["Biết ơn"], "allow_ai_personalize": False,
         },
         ("patch", "/me/checkins/{checkin_id}"): {
             "stress_level": 3,
             "mood_level": 8,
         },
         ("post", "/me/journals"): {
-            "content": "Hôm nay tôi đã hoàn thành các việc quan trọng và đi bộ 30 phút."
+            "content": "Hôm nay tôi đã hoàn thành các việc quan trọng và đi bộ 30 phút.",
+            "title": "Một ngày tốt", "image_data": None, "allow_ai_ref": False
         },
         ("patch", "/me/journals/{journal_id}"): {
             "content": "Tôi đã cập nhật lại ghi chú cho ngày hôm nay."
@@ -103,6 +121,9 @@ def _body_example(method: str, path: str) -> dict[str, Any] | None:
             "analysis_type": "deep",
             "period_start": "2025-01-01T00:00:00+07:00",
             "period_end": "2025-01-07T23:59:59+07:00",
+        },
+        ("post", "/me/analysis-runs/{run_id}/clarification"): {
+            "action": "answer", "answer": "Tôi đang áp lực vì hạn nộp bài vào ngày mai."
         },
         ("post", "/me/chat/sessions"): {"title": "Trao đổi cùng MindCare"},
         ("patch", "/me/chat/sessions/{session_id}"): {
@@ -119,6 +140,7 @@ def _body_example(method: str, path: str) -> dict[str, Any] | None:
             "recommendation_status": "saved",
         },
         ("post", "/me/chat/messages/{message_id}/confirm-checkin"): {"confirm": False},
+        ("post", "/me/chat/sessions/{session_id}/requests/{client_id}"): {},
         ("put", "/me/safety-plan"): {
             "enabled": True,
             "coping_steps": [
@@ -219,7 +241,7 @@ def _query_parameters(method: str, path: str) -> list[dict[str, Any]]:
     paginated = {
         "/me/checkins", "/me/journals", "/me/analysis-runs", "/me/chat/sessions",
         "/me/alerts", "/support/alerts", "/me/notifications", "/admin/users",
-        "/admin/analysis-runs", "/admin/alerts",
+        "/admin/analysis-runs", "/admin/alerts", "/community/posts/{post_id}/replies",
     }
     if path in paginated:
         parameters.extend([
@@ -239,6 +261,9 @@ def _query_parameters(method: str, path: str) -> list[dict[str, Any]]:
 
     extras: dict[str, list[dict[str, Any]]] = {
         "/me/preferences": [],
+        "/me/checkins": [_query("today", "boolean", False)],
+        "/community/posts": [_query("mine", "boolean", False), _query("topic"), _query("page", "integer", 1), _query("limit", "integer", 20)],
+        "/admin/community/reports": [_query("status", default="open"), _query("page", "integer", 1), _query("limit", "integer", 20)],
         "/me/data-export": [
             _query("format", default="json"), _query("include_chat", "boolean", True),
             _query("include_reports", "boolean", True),
@@ -297,6 +322,15 @@ def _operation(method: str, path: str, path_parameters: list[dict[str, Any]]) ->
     }
     if path not in PUBLIC_PATHS:
         operation["security"] = [{"BearerAuth": []}]
+
+    if path == "/me/chat/sessions/{session_id}/requests/{client_id}":
+        operation["description"] = (
+            "Owner-scoped turn reconciliation. GET is read-only and returns not_found, pending, stale or completed. "
+            "POST closes only expired turns with a persisted fallback; it never repeats model inference. "
+            "The expiry is max(MINDCARE_CHAT_RECOVERY_SECONDS, provider timeout + 30 seconds). "
+            "Completed includes result (the same data object returned by sending a message); "
+            "other states include retry_after_seconds."
+        )
 
     if method == "post" and path == "/me/chat/sessions/{session_id}/messages":
         operation["responses"]["503"] = {"$ref": "#/components/responses/ServiceUnavailable"}
@@ -411,11 +445,20 @@ def build_openapi_schema(request: HttpRequest | None = None) -> dict[str, Any]:
                                  "properties": {
                                      "user_message": {"type": "object", "properties": {
                                          "id": {"type": "string", "format": "uuid"},
+                                         "role": {"type": "string", "enum": ["user"]},
+                                         "content": {"type": "string"},
+                                         "metadata": {"type": "object", "properties": {
+                                             "client_message_id": {"type": "string"},
+                                             "extracted_checkin_proposal": {"type": "object"},
+                                             "proposal_status": {"type": "string", "enum": ["pending", "confirmed", "rejected"]},
+                                         }},
                                          "created_at": {"type": "string", "format": "date-time"},
                                      }},
                                      "assistant_message": {"type": "object", "properties": {
                                          "id": {"type": "string", "format": "uuid"},
                                          "role": {"type": "string", "enum": ["assistant"]},
+                                         "reply_to_message_id": {"type": "string", "format": "uuid"},
+                                         "created_at": {"type": "string", "format": "date-time"},
                                          "content": {"type": "string"},
                                          "metadata": {"$ref": "#/components/schemas/ChatMetadata"},
                                      }},

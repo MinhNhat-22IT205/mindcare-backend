@@ -10,7 +10,7 @@
 
 **Không phải hệ thống chẩn đoán, dự đoán tự hại đã được kiểm định lâm sàng hoặc dịch vụ phản ứng khẩn cấp 24/7.** Các ví dụ, điểm số và ngưỡng trong tài liệu chỉ là đề xuất kỹ thuật cần kiểm thử. Khi thiếu dữ liệu, API trả trạng thái giới hạn thay vì suy diễn. Với tín hiệu khẩn cấp, chatbot cung cấp hướng dẫn tiếp cận hỗ trợ phù hợp ngay, không chờ hoàn tất worker.
 
-- **Số bảng nghiệp vụ:** `14`; **số HTTP API được đặc tả chi tiết:** `67`; **số worker/luồng nội bộ:** `16`; **số yêu cầu hệ thống đối chiếu:** `112`.
+- **Số bảng nghiệp vụ:** `19`; **số HTTP API được đặc tả chi tiết:** `88`; **số worker/luồng nội bộ:** `16`; **số yêu cầu hệ thống đối chiếu:** `112`.
 - Các API được chọn theo **nghiệp vụ cần giao tiếp FE ↔ BE**, không tách một endpoint cho mỗi bước AI. AI Chat dùng **một model, một lần gọi suy luận cho mỗi lượt phản hồi thông thường, không fine-tuning thêm**; model chọn stage, chọn strategy và sinh phản hồi trong cùng lần gọi. Context Builder và safety chạy ở backend; emotion/analysis là nghiệp vụ riêng.
 - Các chức năng chia sẻ dữ liệu bất kỳ, support case và audit trail bền vững **chưa triển khai đầy đủ** trên đúng 14 bảng. Không tạo API giả vờ có các bảng đó.
 - Quy tắc ghi/đọc DB minh họa dưới dạng `C=Create, R=Read, U=Update, D=Delete`. Tên bảng viết hoa đúng theo ERD.
@@ -127,6 +127,8 @@ Response lỗi:
 - Model/provider lỗi phải trả fallback đúng ngữ cảnh, không thay thế bằng kết luận tự tạo. Safety layer không được phụ thuộc một LLM duy nhất.
 
 ### 3.5. Kiến trúc AI Chat MindCare không cần fine-tuning thêm
+
+> **Cập nhật transport 02/12/2026:** Backend mặc định gọi Modal `MindCare.generate` qua `mindcare.integrations.modal_esconv.respond`: POST trực tiếp `{messages, prompt_version}`, xác thực bằng Proxy Tokens ở BE, nhận `{stage, strategy, response}`. Phần Gradio/Space bên dưới là thiết kế transport trước đây. API FE, policy và số lần inference không đổi. Cấu hình và lệnh kiểm tra hiện hành ở `DEVELOP_GUIDE.md`.
 
 ```text
 1. User Message + Conversation History
@@ -334,6 +336,33 @@ Response lỗi:
 | `API-065` | **GET** | `/admin/alerts` | Danh sách alert chờ phân công (metadata tối thiểu) | Admin | SR-087, SR-088, SR-105 |
 | `API-066` | **POST** | `/admin/alerts/{alert_id}/assign` | Gán người hỗ trợ phụ trách một alert | Admin | SR-088, SR-103, SR-105 |
 | `API-067` | **GET** | `/admin/rag-index/status` | Kiểm tra trạng thái index RAG đã duyệt (mở rộng tùy chọn, ngoài AI Chat cơ bản) | Admin | SR-062, SR-063, SR-098, SR-099, SR-100 |
+
+### L. Cộng đồng — 19 API
+
+| ID | Method | Endpoint (`/api/v1` + path) | Mô tả | Permission | Truy vết SR |
+|---|---|---|---|---|---|
+| `API-068` | **GET** | `/community/posts` | Bảng tin phân trang, lọc mine/topic | User | Phần mở rộng cộng đồng |
+| `API-069` | **POST** | `/community/posts` | Đăng chia sẻ công khai dưới biệt danh | User | Phần mở rộng cộng đồng |
+| `API-070` | **GET** | `/community/posts/{post_id}` | Xem bài viết | User | Phần mở rộng cộng đồng |
+| `API-071` | **PATCH** | `/community/posts/{post_id}` | Sửa bài của mình | User | Phần mở rộng cộng đồng |
+| `API-072` | **DELETE** | `/community/posts/{post_id}` | Xóa bài của mình và phản hồi phụ thuộc | User | Phần mở rộng cộng đồng |
+| `API-073` | **GET** | `/community/posts/{post_id}/replies` | Danh sách phản hồi | User | Phần mở rộng cộng đồng |
+| `API-074` | **POST** | `/community/posts/{post_id}/replies` | Gửi phản hồi khi bài đang mở | User | Phần mở rộng cộng đồng |
+| `API-075` | **POST** | `/community/posts/{post_id}/hide` | Ẩn bài khỏi bảng tin cá nhân | User | Phần mở rộng cộng đồng |
+| `API-076` | **DELETE** | `/community/posts/{post_id}/hide` | Bỏ ẩn bài cá nhân | User | Phần mở rộng cộng đồng |
+| `API-077` | **POST** | `/community/posts/{post_id}/report` | Báo cáo bài cho người quản lý | User | Phần mở rộng cộng đồng |
+| `API-078` | **PATCH** | `/community/replies/{reply_id}` | Sửa phản hồi của mình | User | Phần mở rộng cộng đồng |
+| `API-079` | **DELETE** | `/community/replies/{reply_id}` | Xóa phản hồi của mình | User | Phần mở rộng cộng đồng |
+| `API-080` | **POST** | `/community/replies/{reply_id}/report` | Báo cáo phản hồi | User | Phần mở rộng cộng đồng |
+| `API-081` | **GET** | `/community/preferences` | Đọc chủ đề ẩn và danh mục chủ đề | User | Phần mở rộng cộng đồng |
+| `API-082` | **PUT** | `/community/preferences` | Lưu các chủ đề muốn ẩn | User | Phần mở rộng cộng đồng |
+| `API-083` | **GET** | `/admin/community/reports` | Báo cáo chờ xem xét hoặc đã xem xét | Admin/Support | Phần mở rộng cộng đồng |
+| `API-084` | **PATCH** | `/admin/community/reports/{report_id}` | Mở lại hoặc đánh dấu đã xem xét | Admin/Support | Phần mở rộng cộng đồng |
+| `API-085` | **PATCH** | `/admin/community/posts/{post_id}` | Người quản lý ẩn/hiện bài | Admin/Support | Phần mở rộng cộng đồng |
+| `API-086` | **PATCH** | `/admin/community/replies/{reply_id}` | Người quản lý ẩn/hiện phản hồi | Admin/Support | Phần mở rộng cộng đồng |
+
+| `API-087` | **GET** | `/me/input-reviews` | Câu hỏi Light còn chờ | User | Kiểm tra input |
+| `API-088` | **POST** | `/me/analysis-runs/{run_id}/clarification` | Trả lời/bỏ qua câu hỏi Light | User | Kiểm tra input |
 
 ## 6. Đặc tả API chi tiết
 
@@ -1185,7 +1214,7 @@ Query: from=YYYY-MM-DD; to=YYYY-MM-DD; page=1; limit=30 (max 100)
 2. Validate mỗi score 0..10, sleep_hours 0..24, note giới hạn ký tự; cần ít nhất một metric hoặc note có nghĩa.
 3. Kiểm tra UNIQUE(user_id, checkin_date), INSERT CHECK_INS trong transaction; duplicate trả 409, không ghi đè.
 4. Nếu consent ai_checkin đang grant, tạo ANALYSIS_RUNS loại light với trigger=check_in và nguồn mới; dedup theo source/version.
-5. Trả check-in mới và light_analysis_queued bool; nếu worker lỗi, check-in vẫn được lưu và không sinh kết luận giả.
+5. Chạy kiểm tra input cục bộ trong transaction lưu; trả `light_analysis` ngay. `light_analysis_queued=false` vì bước này không dùng worker. Xem hợp đồng Light Input Review bên dưới.
 
 **Validation / quyền bắt buộc:**
 
@@ -1202,7 +1231,7 @@ Query: from=YYYY-MM-DD; to=YYYY-MM-DD; page=1; limit=30 (max 100)
     "checkin_date": "2026-10-27",
     "stress_level": 8,
     "mood_level": 3,
-    "light_analysis_queued": true
+    "light_analysis_queued": false
   },
   "meta": {
     "request_id": "<uuid>"
@@ -1438,7 +1467,7 @@ Query: from; to; page; limit; sort=created_at:desc (giới hạn)
     "id": "33333333-3333-4333-8333-333333333333",
     "experienced_at": "2026-10-27T09:30:00Z",
     "created_at": "2026-10-27T09:30:00Z",
-    "light_analysis_queued": true
+    "light_analysis_queued": false
   },
   "meta": {
     "request_id": "<uuid>"
@@ -1820,6 +1849,14 @@ Query: metric=stress_level|mood_level|anxiety_level|energy_level|sleep_hours; wi
 
 **Use case / Mục đích:** Tạo tác vụ deep analysis bất đồng bộ trên dữ liệu đã được người dùng cho phép.
 
+**Mở rộng cho màn hình Thống kê:** Có thể gửi `{"analysis_type":"deep","window_days":7}`
+hoặc `window_days:30` thay cho `period_start`/`period_end`. Hai cách không được trộn.
+Backend tính từ đầu ngày của ngày đầu tiên đến thời điểm hiện tại theo timezone tài khoản.
+Check-in được chọn theo `checkin_date`, nhất quán với biểu đồ thống kê kể cả nhập bù ngày.
+Tối đa một deep run `queued`/`running` mỗi người dùng để tránh tạo trùng khi bấm nhiều lần.
+Mặc định hàng đợi dùng database, worker: `python manage.py process_analysis_jobs`.
+Thiếu OpenRouter key trả `503 REPORT_NOT_CONFIGURED` trước khi tạo job.
+
 **CRUD / bảng dữ liệu hoặc tích hợp:**
 
 | Bảng / dịch vụ | Thao tác |
@@ -1932,6 +1969,11 @@ Query: type=light|deep; status=queued|running|completed|failed|outdated; page=1;
 **Các lỗi nghiệp vụ chính:** `422 INVALID_FILTER`
 
 #### API-028 — Chi tiết trạng thái một lần phân tích
+
+**Mở rộng báo cáo OpenRouter:** Response có `failure_code` (null khi chưa lỗi),
+chỉ chứa mã lỗi công khai. Ví dụ `REPORT_RATE_LIMITED`, `REPORT_MODEL_UNAVAILABLE`,
+`REPORT_INVALID_OUTPUT`, `REPORT_NO_DATA`, `REPORT_DATA_CHANGED`, `REPORT_TIMEOUT`.
+Không trả prompt hay nội dung lỗi thô từ nhà cung cấp. Job thất bại không có report giả.
 
 **Endpoint:** `GET /api/v1/me/analysis-runs/{run_id}`  
 **Permission:** `User`  
@@ -2077,6 +2119,11 @@ Path: run_id=UUID
 - ANALYSIS_REPORTS không có column observed_days riêng; lấy từ ANALYSIS_RUNS.data_quality hoặc JSON trend_metrics.
 
 #### API-030 — Xem báo cáo gần nhất đủ hiệu lực
+
+**Mở rộng cho Thống kê:** Giữ các trường `summary`, `concern_level`, `report_url`;
+đồng thời trả `period`, `completed_at`, `model_version`, `sufficiency`, `is_current`
+và `report` theo hợp đồng API-029 để hiển thị đầy đủ tóm tắt, cảm xúc, yếu tố và gợi ý.
+Khoảng thời gian của báo cáo được hiển thị riêng, không giả định trùng bộ lọc biểu đồ.
 
 **Endpoint:** `GET /api/v1/me/analysis-reports/latest`  
 **Permission:** `User`  
@@ -2746,11 +2793,28 @@ Path: session_id=UUID; Query: cursor,limit=30 (max 100)
 - `status` thuộc `ok|degraded|safety_override`; `stage`/`strategy` bắt buộc hợp lệ khi `ok`, bằng null khi fallback/safety. Nhãn là quyết định hỗ trợ hội thoại, không phải chẩn đoán cảm xúc hoặc mức độ nguy hiểm.
 - Trả `201` khi đã lưu được cả user message và phản hồi (kể cả fallback). `503 MODEL_UNAVAILABLE` chỉ dùng khi không thể hoàn tất phản hồi/fallback đã lưu; không vừa báo lỗi vừa tuyên bố có assistant message thành công.
 - Retry khi lượt gốc đang xử lý không được gọi inference song song; dùng lock theo session/client_message_id và trả `409 MESSAGE_IN_PROGRESS`. Client retry sau đó nhận cùng cặp message đã lưu. Không tuyên bố exactly-once qua sự cố worker khi chưa có cơ chế phục hồi bền vững.
-- Metadata lịch sử và API-040 dùng cùng public schema stage/strategy/status. Pipeline ESConv không sinh intent/action/rag_used/citations; các message cũ được phân biệt bằng pipeline_version.
+- Metadata lịch sử và API-040 dùng chung whitelist theo role, gồm stage/strategy/status/feedback cho assistant và proposal/client_message_id cho user. Pipeline ESConv không sinh intent/action/rag_used/citations; các message cũ được phân biệt bằng pipeline_version.
 - Backend hiện dùng `MINDCARE_CHAT_ANALYSIS_ENQUEUE(message_id)` để enqueue Light Analysis sau commit và chỉ khi `ai_chat` còn hiệu lực. Khi chưa cấu hình worker/callback hoặc enqueue thất bại, trả `analysis_queued=false`; worker gọi `process_chat_light_analysis` và kiểm tra lại consent. Không mô tả đã enqueue khi chưa có adapter.
 - Ngân sách input mặc định `8192` token, output Space `512` token và response tối đa `4000` ký tự; cấu hình backend/Space phải tương thích. Backend dùng giới hạn bảo thủ theo byte UTF-8, Space kiểm tra tokenizer thực tế; cắt history theo cặp lượt đã hoàn tất, giữ message hiện tại.
 
 **Audit và side effects:** Ghi sự kiện kỹ thuật tối thiểu (actor ID, action, resource ID, result, request ID) vào log vận hành bảo vệ nếu được cấu hình; **không** ghi nội dung journal/chat, token, số điện thoại, prompt hoặc thông tin cá nhân nhạy cảm. Vì ERD không có `AUDIT_LOGS`, đây không phải audit trail bền vững trong PostgreSQL.
+
+#### Bổ sung đã triển khai: đối soát và phục hồi lượt chat (30/11/2026)
+
+`GET /api/v1/me/chat/sessions/{session_id}/requests/{client_message_id}` chỉ đọc kết quả của chủ phiên. `POST` cùng URL (body `{}`) đóng lượt quá hạn bằng phản hồi gián đoạn; không chạy lại inference. Cả hai trả envelope `data`/`meta` chuẩn:
+
+| `data.status` | Ý nghĩa / hành động FE |
+| --- | --- |
+| `not_found` | Chưa lưu request; người dùng có thể gửi lại cùng ID và nội dung. |
+| `pending` | BE còn trong thời hạn xử lý; FE tiếp tục đối soát. |
+| `stale` | Chưa có assistant và đã quá hạn; FE gọi POST phục hồi. |
+| `completed` | `data.result` chứa cặp tin nhắn như API gửi tin; FE ghép theo ID. |
+
+Các trạng thái chưa hoàn tất có `retry_after_seconds`. POST trước hạn vẫn trả `pending`. Ngưỡng là max(`MINDCARE_CHAT_RECOVERY_SECONDS` mặc định 180, timeout provider + 30 giây). Phục hồi khóa session, lưu tối đa một assistant cho user message và bảo toàn nhánh safety. Kết quả model đến muộn sử dụng kết quả đã lưu. Phiên không thuộc tài khoản trả `404 SESSION_NOT_FOUND`.
+
+Response gửi tin, lịch sử và kết quả đối soát cung cấp `role`, `content`, `created_at`; assistant có `reply_to_message_id`. Public metadata của user gồm `client_message_id`, `extracted_checkin_proposal`, `proposal_status`, `confirmed_at` khi tồn tại. Assistant có stage/strategy/status và feedback công khai. Không trả prompt, request digest hoặc source_refs.
+
+Proposal được lưu trước inference; FE cho chỉnh ngày/chỉ số được trích, xác nhận hoặc bỏ qua. `confirm:true` có thể dùng nguyên proposal đã lưu; các trường người dùng gửi sẽ thay thế giá trị tương ứng sau validate. Có xung đột với check-in đã có thì trả 409, không tự ghi đè. `confirm:false` chỉ đánh dấu từ chối. Feedback được gộp với metadata đã lưu và khôi phục qua lịch sử.
 
 #### API-041 — Lưu phản hồi tự nguyện cho một phản hồi AI
 
@@ -4939,3 +5003,69 @@ Trạng thái trong bảng này mô tả **mức bao phủ của bản thiết k
 ---
 
 **Kết luận:** Tài liệu này là hợp đồng API triển khai **trên 14 bảng MINDCARE**, ưu tiên ít bảng, rõ xử lý, và không đưa những tính năng ngoài phạm vi thành các API giả. Trước khi code, khóa bản ERD và xác nhận các open points quan trọng về consent, an toàn, quyền support và dữ liệu nhạy cảm.
+
+## Bổ sung hợp đồng metadata và cộng đồng (migration 0006)
+
+Schema bổ sung các bảng `community_posts`, `community_replies`, `community_preferences`, `community_hidden_posts`, `community_reports`; quan hệ và constraint nằm ở migration 0006.
+
+Các thay đổi này mở rộng main; không bổ sung streaming, L0–L4, screening, kế hoạch an toàn sáu nhóm, SOS/vị trí hoặc tin nhắn riêng.
+
+### Metadata check-in (`API-014` đến `API-017`)
+
+POST/PATCH nhận thêm và mọi response trả lại:
+
+| Trường | Kiểu/giới hạn |
+| --- | --- |
+| `mood_label`, `stress_label` | Chuỗi tối đa 64 ký tự; cho phép rỗng |
+| `sleep_quality` | `restless`, `good`, `refreshed` hoặc chuỗi rỗng nếu chưa ghi nhận |
+| `emotions` | Mảng tối đa 12 chuỗi, mỗi chuỗi tối đa 64 ký tự; bỏ trùng |
+| `allow_ai_personalize` | Boolean cho từng bản ghi |
+
+Các điểm số và quy tắc một check-in/ngày giữ nguyên. PATCH bỏ qua trường nào thì giữ giá trị trường đó.
+
+### Metadata nhật ký (`API-018` đến `API-022`)
+
+POST/PATCH nhận `content` (tối đa 10.000 ký tự), `experienced_at` và:
+
+| Trường | Kiểu/giới hạn |
+| --- | --- |
+| `title` | Chuỗi tối đa 255 ký tự, cho phép rỗng |
+| `allow_ai_ref` | Boolean cho từng bản ghi |
+| `image_data` | Một data URL PNG/JPEG/WebP; tối đa 4 MiB dữ liệu ảnh, 16 megapixel, ảnh tĩnh. Null hoặc rỗng để xóa ảnh; bỏ trường để giữ ảnh |
+
+Ảnh được giải mã, chuyển JPEG bỏ metadata EXIF, mã hóa Fernet trước khi lưu. Chỉ API chi tiết/POST/PATCH/export trả `image_data`; danh sách trả `has_image` và preview nội dung. Body nhật ký tối đa 6 MiB; API khác vẫn giới hạn 64 KiB. Nội dung vẫn được mã hóa như main.
+
+`tag`, `emotions`, `mood_score` là **chỉ đọc**, lấy từ check-in cùng ngày theo múi giờ tài khoản; response thêm `checkin_id`, `checkin_date`, `mood_source`. Không sao chép tâm trạng vào nhật ký; các cột cũ giữ để bảo toàn dữ liệu lịch sử và không nhận input mới.
+
+`ai_estimate_label`, `ai_estimate_score`, `ai_estimate_model`, `analysis_status` là **chỉ đọc**. Các trường này dành cho ước lượng cảm xúc cũ: label/model rỗng, score null, status `not_analyzed`. Kiểm tra input mới trả ở `light_analysis` riêng. Client gửi các trường AI bị 422. Sửa nội dung xóa kết quả AI cũ. POST/PATCH trả đủ bản ghi đã lưu, không suy diễn kết quả từ payload client.
+
+Hai cờ AI của bản ghi mặc định true để giữ tương thích dữ liệu/API main cũ; FE luôn gửi lựa chọn rõ ràng. Quyền thực tế là **consent chung còn hiệu lực VÀ cờ từng bản ghi**. False loại bản ghi khỏi phân tích lịch sử Light/Deep và context AI; kiểm tra input cục bộ lúc lưu vẫn chạy để phản hồi trực tiếp và mở luồng an toàn; thay đổi metadata đánh dấu report phụ thuộc outdated. Cờ true không tự cấp consent và không tự chạy model. Dashboard số liệu tự báo cáo vẫn đọc dữ liệu cá nhân như trước. Export chứa metadata/ảnh và dữ liệu cộng đồng do chính người dùng tạo; xóa tài khoản cascade các bản ghi mới.
+
+### Hợp đồng cộng đồng (`API-068` đến `API-086`)
+
+Tất cả yêu cầu cần JWT. Bảng tin/đăng bài chỉ dành cho role user. API quản lý dành cho admin/support. Nội dung đăng được công khai ngay dưới biệt danh ổn định dựa trên HMAC UUID; API công khai không trả email, tên thật hay user ID. Người dùng vẫn có thể tự nhập thông tin cá nhân vào văn bản. Không có AI kiểm duyệt/chấm điểm rủi ro; `moderation=not_automatically_assessed`.
+
+POST bài nhận `{title?, content, topic, replies_allowed?, content_warning?}`; PATCH các trường này, chỉ chủ bài. Title tối đa 160, content 5.000, content_warning 240 ký tự. Topic thuộc `Học tập`, `Cảm xúc`, `Gia đình`, `Định hướng`, `Cuộc sống`, `Công việc`. Response bài gồm `id, alias, title, content, topic, replies_allowed, reply_count, status, content_warning, is_own, created_at, updated_at, moderation`.
+
+GET `/community/posts` nhận `mine=true|false` (mặc định false), `topic`, `page`, `limit` (tối đa 100), trả `{items, page, limit, total}`, mới nhất trước. Bảng tin loại bài hidden, bài người xem tự ẩn và chủ đề đã chặn. `mine=true` cho phép chủ bài xem cả bài bị người quản lý ẩn. GET chi tiết bài hidden trả 404 cho người khác.
+
+POST/PATCH phản hồi nhận `{content}` tối đa 2.000 ký tự; PATCH/DELETE chỉ chủ phản hồi. GET phản hồi phân trang, cũ nhất trước; chỉ hiển thị published hoặc phản hồi hidden của chính người xem. Bài đóng phản hồi hoặc hidden không nhận phản hồi mới (409 `REPLIES_DISABLED`). Response phản hồi gồm `id, post_id, alias, content, status, is_own, created_at, updated_at`. Xóa bài cascade phản hồi/báo cáo.
+
+GET/PUT preferences trả `{blocked_topics, available_topics}`; PUT nhận `{blocked_topics: [...]}`. POST/DELETE hide trả 204. Ẩn cá nhân không đổi trạng thái công khai và không chặn xem chi tiết qua ID.
+
+POST report nhận `{reason}` tối đa 1.000 ký tự, trả `{id, status, message}`. Mỗi người chỉ có một báo cáo cho mỗi bài/phản hồi: tạo 201, gửi lại 200, không tự ẩn nội dung. Rate limit: đăng bài 10/giờ, phản hồi 30/giờ, báo cáo 20/giờ/người.
+
+GET admin reports nhận `status=open|resolved`, phân trang. Response gồm `id, reason, status, target_type, target_id, post_id, content, target_status, created_at, resolved_at`. PATCH report nhận `{status: "open"|"resolved"}`. PATCH admin post/reply nhận `{status: "hidden"|"published", reason}`; bài cho phép thêm `content_warning`. Lưu người quản lý và lý do quyết định. Chủ nội dung sửa bài/phản hồi hidden không tự công khai lại; chỉ quản lý có thể hiện lại. Không coi đánh dấu report resolved là tự động ẩn nội dung.
+
+### Luồng check-in trước nhật ký
+
+FE đi qua 3 bước: tâm trạng → stress/giấc ngủ → chọn “Lưu check-in và viết nhật ký” hoặc “Để sau — chỉ lưu check-in”. Bước 3 không nhập nội dung nhật ký; “Để sau” chỉ lưu check-in, không tạo nhật ký. Lỗi lưu giữ người dùng ở bước 3 để thử lại. Giữ nguyên ghi chú check-in cũ nếu cập nhật bản ghi đã có.
+
+GET `/me/checkins?today=true&limit=1` chỉ trả bản ghi ngày hiện tại theo `USERS.timezone`, kèm `current_date` và `journal_ready`. Ready cần cả `mood_level` và `stress_level` khác null; điểm 0 vẫn hợp lệ. Không trộn `today=true` với `from`/`to`.
+
+Tạo nhật ký mới yêu cầu check-in của chính người dùng vào ngày `experienced_at` theo múi giờ tài khoản. Thiếu check-in trả 409 `CHECKIN_REQUIRED`; thiếu tâm trạng/stress trả 409 `CHECKIN_INCOMPLETE`. FE kiểm tra lại backend mỗi lần mở trình viết mới, điều hướng qua check-in nếu chưa đủ. Nếu sang ngày mới khi đang viết, API kiểm tra lại khi lưu; FE giữ bản nháp và đưa về check-in. PATCH bài cũ không cần check-in hôm nay; nếu đổi `experienced_at`, ngày mới phải có check-in hoàn tất.
+
+Ô viết không có bộ chọn cảm xúc hay điểm tâm trạng. Checkbox `allow_ai_ref` nằm dưới ô nội dung, lưu độc lập với quyền AI check-in; quyền thực tế vẫn cần consent chung. Bỏ chọn có thể lưu lại khi sửa bài. Không thêm migration ngoài 0006 cho thay đổi luồng này.
+
+
+Chi tiết kiểm tra input Light mới (API-087/088), ngưỡng, consent và lưu câu trả lời: [LIGHT_ANALYSIS.md](LIGHT_ANALYSIS.md).

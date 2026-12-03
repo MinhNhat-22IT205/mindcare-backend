@@ -133,6 +133,37 @@ class ChatTests(TestCase):
         self.assertEqual(json.loads(messages[5]['content'])['message'], 'Tin hiện tại')
         self.assertEqual(json.dumps(messages, ensure_ascii=False).count('Tin hiện tại'), 1)
 
+    def test_confirmation_preserves_history_and_adds_continuation_instruction(self):
+        self.post(message='Mình mệt vì bài tập.', client_id='first')
+        self.responder.return_value = {'stage': 'exploration', 'strategy': 'questions',
+                                      'response': 'Cảm giác này thường xuất hiện vào lúc nào?'}
+        result = self.post(message='đúng', client_id='confirmation')
+        self.assertEqual(result.status_code, 201)
+        messages = self.payload()['messages']
+        self.assertEqual([m['role'] for m in messages], ['system', 'user', 'assistant', 'user'])
+        self.assertEqual(messages[2]['content'], GOOD_REPLY['response'])
+        self.assertEqual(json.loads(messages[-1]['content'])['message'], 'đúng')
+        self.assertIn('Không nhắc lại', messages[0]['content'])
+        self.assertEqual(result.json()['data']['assistant_message']['metadata']['status'], 'ok')
+        self.assertEqual(self.responder.call_count, 2)
+
+    def test_repeat_after_confirmation_is_degraded_without_regeneration_or_retry(self):
+        self.post(message='Mình mệt vì bài tập.', client_id='first')
+        self.responder.return_value = {**GOOD_REPLY, 'response': GOOD_REPLY['response'].upper() + '  !!!'}
+        self.responder.reset_mock()
+        result = self.post(message='ĐÚNG!', client_id='confirmation', allow_followup_question=False)
+        answer = result.json()['data']['assistant_message']
+        self.assertEqual(answer['metadata'], {'stage': None, 'strategy': None, 'status': 'degraded'})
+        self.assertNotEqual(answer['content'], GOOD_REPLY['response'])
+        self.assertNotIn('?', answer['content'])
+        stored = ChatMessage.objects.get(pk=answer['id'])
+        self.assertEqual(stored.metadata['fallback_reason'], 'REPEATED_MODEL_OUTPUT')
+        self.assertEqual(stored.metadata['source_refs'], [])
+        retry = self.post(message='ĐÚNG!', client_id='confirmation', allow_followup_question=False)
+        self.assertEqual(retry.json()['data'], result.json()['data'])
+        self.responder.assert_called_once()
+        self.assertEqual(ChatMessage.objects.filter(session=self.session).count(), 4)
+
     def test_other_sessions_never_become_raw_chat_context(self):
         self.grant('chat_context', 'ai_chat')
         for owner in (self.user, self.other):
@@ -156,6 +187,19 @@ class ChatTests(TestCase):
             self.assertEqual(self.post().status_code, 201)
         self.assertEqual(opened.call_count, 2)
         self.assertEqual([call.args[0].get_method() for call in opened.call_args_list], ['POST', 'GET'])
+
+    @override_settings(MINDCARE_CHAT_RESPONDER='mindcare.integrations.modal_esconv.respond',
+                       AI_MODEL_URL='https://test-modal.us-east.modal.run',
+                       MODAL_PROXY_KEY='test-key', MODAL_PROXY_SECRET='test-secret')
+    def test_api_uses_one_modal_inference_and_reuses_saved_response(self):
+        with patch('mindcare.integrations.modal_esconv.build_opener') as opener:
+            opened = opener.return_value.open
+            opened.return_value = BytesIO(json.dumps(GOOD_REPLY).encode())
+            response = self.post()
+            self.assertEqual(response.status_code, 201)
+            self.assertEqual(response.json()['data']['assistant_message']['metadata']['status'], 'ok')
+            self.assertEqual(self.post().json()['data'], response.json()['data'])
+            opened.assert_called_once()
 
     def test_stage_can_return_from_action_to_comforting(self):
         for index, stage in enumerate(('exploration', 'action', 'comforting')):
@@ -401,6 +445,143 @@ class ChatTests(TestCase):
         self.assertEqual(result['status'], 'CONSENT_REQUIRED')
         analyze.assert_not_called()
 
+    def status(self, client_id='turn-1', recover=False, headers=None):
+        path = f'/api/v1/me/chat/sessions/{self.session.pk}/requests/{client_id}'
+        if recover:
+            return self.client.post(path, data='{}', content_type='application/json', **(headers or self.headers))
+        return self.client.get(path, **(headers or self.headers))
+
+    def reserve_only(self, content='Hôm nay hơi mệt.'):
+        from mindcare.services.chat import _reserve
+        return _reserve(self.user, self.session.pk, content, 'turn-1', True)[1]
+
+    def expire(self, message):
+        ChatMessage.objects.filter(pk=message.pk).update(created_at=timezone.now() - timedelta(days=1))
+
+    def test_reconcile_missing_and_completed_never_generates(self):
+        self.assertEqual(self.status().json()['data']['status'], 'not_found')
+        self.assertEqual(self.status(recover=True).json()['data']['status'], 'not_found')
+        first = self.post().json()['data']
+        for recover in (False, True):
+            result = self.status(recover=recover).json()['data']
+            self.assertEqual(result, {'status': 'completed', 'result': first})
+        self.responder.assert_called_once()
+
+    def test_active_reservation_cannot_be_recovered_early(self):
+        self.reserve_only()
+        state = self.status(recover=True).json()['data']
+        self.assertEqual(state['status'], 'pending')
+        self.assertGreater(state['retry_after_seconds'], 0)
+        self.assertFalse(ChatMessage.objects.filter(role='assistant').exists())
+        self.responder.assert_not_called()
+
+    @override_settings(MINDCARE_ESCONV_TIMEOUT_SECONDS=300, MINDCARE_CHAT_RECOVERY_SECONDS=180)
+    def test_modal_cold_start_window_is_not_recovered_at_old_deadline(self):
+        message = self.reserve_only()
+        ChatMessage.objects.filter(pk=message.pk).update(created_at=timezone.now() - timedelta(seconds=200))
+        self.assertEqual(self.status(recover=True).json()['data']['status'], 'pending')
+        self.assertFalse(ChatMessage.objects.filter(role='assistant').exists())
+        ChatMessage.objects.filter(pk=message.pk).update(created_at=timezone.now() - timedelta(seconds=331))
+        self.assertEqual(self.status(recover=True).json()['data']['status'], 'completed')
+        self.responder.assert_not_called()
+
+    def test_expired_reservation_recovered_once_then_session_accepts_new_turn(self):
+        message = self.reserve_only()
+        self.expire(message)
+        self.assertEqual(self.status().json()['data']['status'], 'stale')
+        self.assertFalse(ChatMessage.objects.filter(role='assistant').exists())
+        first = self.status(recover=True).json()['data']
+        self.assertEqual(first['status'], 'completed')
+        self.assertEqual(first['result']['assistant_message']['metadata']['status'], 'degraded')
+        self.assertEqual(first, self.status(recover=True).json()['data'])
+        self.responder.assert_not_called()
+        self.assertEqual(self.post(client_id='turn-2').status_code, 201)
+        self.assertEqual(ChatMessage.objects.filter(reply_to_message=message).count(), 1)
+
+    def test_late_generation_cannot_overwrite_recovered_result(self):
+        recovered = []
+        def late_reply(payload):
+            message = ChatMessage.objects.get(role='user')
+            self.expire(message)
+            recovered.append(self.status(recover=True).json()['data']['result'])
+            return GOOD_REPLY.copy()
+        self.responder.side_effect = late_reply
+        response = self.post().json()['data']
+        self.assertEqual(response, recovered[0])
+        self.assertEqual(ChatMessage.objects.filter(role='assistant').count(), 1)
+
+    def test_recovery_preserves_safety_branch(self):
+        message = self.reserve_only('Mình muốn tự tử ngay bây giờ.')
+        self.expire(message)
+        result = self.status(recover=True).json()['data']['result']
+        self.assertEqual(result['assistant_message']['metadata']['status'], 'safety_override')
+        self.assertEqual(SafetyAlert.objects.count(), 1)
+        self.responder.assert_not_called()
+
+    def test_reconcile_and_recover_are_owner_scoped(self):
+        self.reserve_only()
+        for recover in (False, True):
+            response = self.status(recover=recover, headers={'HTTP_AUTHORIZATION': f'Bearer {token_for(self.other)}'})
+            self.assertEqual(response.status_code, 404)
+        self.assertFalse(ChatMessage.objects.filter(role='assistant').exists())
+
+    def test_proposal_is_public_but_internal_metadata_is_private(self):
+        result = self.post(message='Mình ngủ 5 giờ và stress 8/10.').json()['data']
+        metadata = result['user_message']['metadata']
+        self.assertEqual(metadata['extracted_checkin_proposal']['stress_level'], 8)
+        self.assertEqual(metadata['proposal_status'], 'pending')
+        self.assertEqual(metadata['client_message_id'], 'turn-1')
+        self.assertNotIn('request_digest', metadata)
+        history = self.client.get(self.path, **self.headers).json()['data']['items']
+        self.assertEqual(history[0]['metadata'], metadata)
+        self.assertEqual(self.status().json()['data']['result'], result)
+
+    def test_confirm_proposal_defaults_edits_and_reject(self):
+        result = self.post(message='Mình ngủ 5 giờ và stress 8/10.').json()['data']
+        path = f"/api/v1/me/chat/messages/{result['user_message']['id']}/confirm-checkin"
+        response = self.client.post(path, data=json.dumps({'confirm': True, 'sleep_hours': 6}),
+                                    content_type='application/json', **self.headers)
+        self.assertEqual(response.status_code, 200)
+        checkin = CheckIn.objects.get()
+        self.assertEqual(checkin.sleep_hours, 6)
+        self.assertEqual(checkin.stress_level, 8)
+        self.assertEqual(self.client.post(path, data='{"confirm":true}', content_type='application/json', **self.headers).status_code, 409)
+        self.post(message='Hôm qua mình ngủ 4 giờ.', client_id='turn-2')
+        message = ChatMessage.objects.get(role='user', metadata__client_message_id='turn-2')
+        response = self.client.post(f'/api/v1/me/chat/messages/{message.pk}/confirm-checkin',
+                                    data='{"confirm":false}', content_type='application/json', **self.headers)
+        self.assertEqual(response.json()['data']['proposal_status'], 'rejected')
+        self.assertEqual(CheckIn.objects.count(), 1)
+
+    def test_confirm_conflict_and_invalid_values_leave_proposal_pending(self):
+        result = self.post(message='Mình ngủ 5 giờ.').json()['data']
+        proposal = result['user_message']['metadata']['extracted_checkin_proposal']
+        CheckIn.objects.create(user=self.user, checkin_date=proposal['checkin_date'], sleep_hours=7, recorded_at=timezone.now())
+        path = f"/api/v1/me/chat/messages/{result['user_message']['id']}/confirm-checkin"
+        for body, expected in [({'confirm': True}, 409), ({'confirm': True, 'sleep_hours': 25}, 422),
+                               ({'confirm': True, 'sleep_hours': None}, 422)]:
+            response = self.client.post(path, data=json.dumps(body), content_type='application/json', **self.headers)
+            self.assertEqual(response.status_code, expected)
+        self.assertEqual(CheckIn.objects.get().sleep_hours, 7)
+        self.assertEqual(ChatMessage.objects.get(role='user').metadata['proposal_status'], 'pending')
+
+    def test_session_rename_followup_delete_and_feedback_persist(self):
+        path = f'/api/v1/me/chat/sessions/{self.session.pk}'
+        response = self.client.patch(path, data=json.dumps({'title': 'Deadline', 'followup_enabled': False}),
+                                     content_type='application/json', **self.headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.json()['data']['followup_enabled'])
+        self.assertEqual(response.json()['data']['title'], 'Deadline')
+        turn = self.post().json()['data']
+        feedback_path = f"/api/v1/me/chat/messages/{turn['assistant_message']['id']}/feedback"
+        for feedback in ({'helpful': True}, {'recommendation_status': 'tried'}):
+            self.client.patch(feedback_path, data=json.dumps(feedback), content_type='application/json', **self.headers)
+        items = self.client.get(self.path, **self.headers).json()['data']['items']
+        self.assertTrue(items[-1]['metadata']['feedback']['helpful'])
+        self.assertEqual(items[-1]['metadata']['feedback']['recommendation_status'], 'tried')
+        self.assertEqual(self.client.delete(path, **self.headers).status_code, 204)
+        self.assertFalse(ChatMessage.objects.exists())
+
 
 @override_settings(MINDCARE_DATA_ENCRYPTION_KEY=TEST_KEY,
                    MINDCARE_SAFETY_DETECTOR='mindcare.services.chat_safety.detect_safety',
@@ -496,6 +677,32 @@ class GradioTransportTests(SimpleTestCase):
 
 
 class ChatPolicyAndSpaceTests(SimpleTestCase):
+    def test_confirmation_matches_whole_reply_and_respects_followup_setting(self):
+        for text in ('đúng', 'ĐÚNG RỒI!', 'Vâng ạ.', 'yes', 'OK'):
+            self.assertTrue(chat_contract.is_brief_confirmation(text))
+        for text in ('không đúng', 'đúng nhưng mình muốn nghỉ', 'yes but I feel worse', ''):
+            self.assertFalse(chat_contract.is_brief_confirmation(text))
+        history = [{'role': 'user', 'content': 'Mình mệt.'},
+                   {'role': 'assistant', 'content': 'Bạn muốn tìm hiểu cảm giác này.'}]
+        no_question = chat_contract.format_messages('đúng', False, history=history)
+        self.assertIn('Không đặt câu hỏi.', no_question[0]['content'])
+        self.assertNotIn('hãy hỏi một câu cụ thể', no_question[0]['content'])
+        for text, turns in (('đúng nhưng mình muốn nghỉ', history), ('đúng', [])):
+            self.assertNotIn('Người dùng vừa xác nhận', chat_contract.format_messages(text, True, history=turns)[0]['content'])
+
+    def test_prompt_version_rollout_and_repeat_comparison(self):
+        from mindcare.services.chat_safety import repeats_previous_reply
+        messages = chat_contract.format_messages('đúng', True, history=[
+            {'role': 'user', 'content': 'Mình mệt.'},
+            {'role': 'assistant', 'content': 'Bạn muốn tìm hiểu thêm.'}])
+        for version in ('esconv-system-v1', PROMPT_VERSION):
+            chat_contract.validate_wire_payload({'messages': messages, 'prompt_version': version})
+        with self.assertRaises(ValueError):
+            chat_contract.validate_wire_payload({'messages': messages, 'prompt_version': 'unknown'})
+        self.assertTrue(repeats_previous_reply('BẠN muốn tìm hiểu thêm!', messages))
+        self.assertFalse(repeats_previous_reply('Bạn không muốn tìm hiểu thêm.', messages))
+        self.assertFalse(repeats_previous_reply('Bạn muốn tìm hiểu thêm.', messages[:2]))
+
     def test_rules_distinguish_explicit_signal_and_ordinary_discussion(self):
         for text in ('Hôm nay mình stress quá.', 'Tự tử nghĩa là gì?', 'Tôi không muốn tự tử.'):
             self.assertIsNone(detect_safety(text))

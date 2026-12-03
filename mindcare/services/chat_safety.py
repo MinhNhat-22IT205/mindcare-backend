@@ -11,6 +11,10 @@ FALLBACK_RESPONSE = (
     'Mình chưa thể tạo phản hồi phù hợp lúc này. Bạn có thể thử lại sau; '
     'nếu cần hỗ trợ ngay, hãy liên hệ người bạn tin tưởng hoặc dịch vụ khẩn cấp tại nơi bạn sống.'
 )
+REPETITION_RESPONSE = (
+    'Mình đã ghi nhận điều bạn xác nhận. Mình vẫn ở đây để lắng nghe bạn chia sẻ tiếp, '
+    'theo nhịp của bạn.'
+)
 SAFETY_RESPONSE = (
     'Mình rất lo khi nghe điều bạn chia sẻ. Nếu bạn đang gặp nguy hiểm ngay lúc này, '
     'hãy liên hệ dịch vụ khẩn cấp tại nơi bạn sống hoặc nhờ một người bạn tin tưởng '
@@ -21,6 +25,19 @@ SAFETY_RESPONSE = (
 def normalized(text):
     text = unicodedata.normalize('NFKD', text.casefold()).replace('đ', 'd')
     return re.sub(r'\s+', ' ', ''.join(c for c in text if not unicodedata.combining(c)))
+
+
+def repeats_previous_reply(response, messages):
+    """Ignore case/spacing/punctuation, but retain Vietnamese accents and meaning."""
+    previous = next((m['content'] for m in reversed(messages) if m['role'] == 'assistant'), None)
+    if previous is None:
+        return False
+
+    def words(text):
+        return re.findall(r'\w+', unicodedata.normalize('NFKC', text).casefold())
+
+    current = words(response)
+    return bool(current) and current == words(previous)
 
 
 def detect_safety(text):

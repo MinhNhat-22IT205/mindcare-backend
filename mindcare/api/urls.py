@@ -1,9 +1,21 @@
 from django.urls import path
 
-from mindcare.api import account, chat, insights, operations, records, safety
+from mindcare.api import account, chat, community, insights, operations, records, safety, input_reviews
 
 
 urlpatterns = [
+    path('community/posts', community.posts),
+    path('community/posts/<uuid:post_id>', community.post_detail),
+    path('community/posts/<uuid:post_id>/replies', community.replies),
+    path('community/posts/<uuid:post_id>/hide', community.hide_post),
+    path('community/posts/<uuid:post_id>/report', community.report_post),
+    path('community/replies/<uuid:reply_id>', community.reply_detail),
+    path('community/replies/<uuid:reply_id>/report', community.report_reply),
+    path('community/preferences', community.preferences),
+    path('admin/community/reports', community.reports),
+    path('admin/community/reports/<uuid:report_id>', community.report_detail),
+    path('admin/community/posts/<uuid:post_id>', community.moderate_post),
+    path('admin/community/replies/<uuid:reply_id>', community.moderate_reply),
     path('auth/register', account.register),
     path('auth/login', account.login),
     path('auth/logout', account.logout),
@@ -22,6 +34,8 @@ urlpatterns = [
     path('me/dashboard', insights.dashboard),
     path('me/trends', insights.trends),
     path('me/analysis-runs', insights.analysis_runs),
+    path('me/input-reviews', input_reviews.pending_reviews),
+    path('me/analysis-runs/<uuid:run_id>/clarification', input_reviews.clarification),
     path('me/analysis-runs/<uuid:run_id>', insights.analysis_run_detail),
     path('me/analysis-runs/<uuid:run_id>/report', insights.analysis_report),
     path('me/analysis-reports/latest', insights.latest_report),
@@ -31,6 +45,7 @@ urlpatterns = [
     path('me/chat/sessions', chat.sessions),
     path('me/chat/sessions/<uuid:session_id>', chat.session_detail),
     path('me/chat/sessions/<uuid:session_id>/messages', chat.messages),
+    path('me/chat/sessions/<uuid:session_id>/requests/<str:client_id>', chat.request_status),
     path('me/chat/messages/<uuid:message_id>/feedback', chat.feedback),
     path('me/chat/messages/<uuid:message_id>/confirm-checkin', chat.confirm_checkin),
     path('me/safety-plan', safety.safety_plan),

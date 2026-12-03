@@ -3,10 +3,14 @@
 This module intentionally has no Django, torch or network dependencies.
 """
 import json
+import re
+import unicodedata
 
 
 PIPELINE_VERSION = 'mindcare-esconv-v1'
-PROMPT_VERSION = 'esconv-system-v1'
+PROMPT_VERSION = 'esconv-system-v2'
+# The JSON/role contract is unchanged; accept v1 during a rolling deployment.
+SUPPORTED_PROMPT_VERSIONS = frozenset({'esconv-system-v1', PROMPT_VERSION})
 STAGES = ('exploration', 'comforting', 'action')
 STRATEGIES = (
     'questions', 'restatement_or_paraphrasing', 'reflection_of_feelings',
@@ -101,20 +105,43 @@ def input_token_upper_bound(messages):
     return 32 + sum(len(item['content'].encode('utf-8')) + 32 for item in messages)
 
 
+def is_brief_confirmation(message):
+    """Match the entire reply, never a prefix such as 'đúng, nhưng ...'."""
+    words = re.findall(r'\w+', unicodedata.normalize('NFKC', message).casefold())
+    return ' '.join(words) in {
+        'đúng', 'đúng vậy', 'đúng rồi', 'đúng thế', 'đúng ạ', 'chính xác',
+        'ừ', 'ừm', 'ừ đúng', 'vâng', 'vâng ạ', 'dạ', 'dạ đúng',
+        'ok', 'okay', 'yes', 'yeah', 'yes exactly', 'that is right',
+    }
+
+
 def format_messages(message, followup_allowed, facts=(), history=()):
     followup = ('Follow-up questions are allowed, but ask only when useful.' if followup_allowed else
                 'Follow-up questions are DISABLED. Do not choose questions or ask any question. '
                 'Support the user with another strategy, including in exploration.')
+    continuation = ''
+    if history and is_brief_confirmation(message):
+        continuation = (
+            '\nTiếp tục cuộc hội thoại, trả lời tin nhắn mới nhất. Người dùng vừa xác nhận '
+            'điều bạn nói ở lượt trước. Không nhắc lại hoặc diễn đạt lại câu trả lời trước; '
+            'không yêu cầu xác nhận lại điều đã rõ. Nếu bạn vừa đề nghị giúp đỡ, hãy thực hiện '
+            'bước đã đề nghị. Không tự suy đoán nguyên nhân hoặc thêm sự kiện về người dùng. '
+            + ('Nếu vừa kiểm tra cách hiểu, hãy hỏi một câu cụ thể về điều bạn chưa biết '
+               'để tìm hiểu tiếp. Không hỏi lại điều đã được trả lời.' if followup_allowed else
+               'Không đặt câu hỏi. Ghi nhận lời xác nhận và đưa ra một bước hỗ trợ ngắn, '
+               'tùy chọn, phù hợp với điều đã trao đổi.')
+        )
     current = json.dumps({'message': message, 'context': list(facts)},
                          ensure_ascii=False, separators=(',', ':'), default=str)
-    return [{'role': 'system', 'content': SYSTEM_PROMPT + followup}, *history,
+    return [{'role': 'system', 'content': SYSTEM_PROMPT + followup + continuation}, *history,
             {'role': 'user', 'content': current}]
 
 
 def validate_wire_payload(payload):
     if not isinstance(payload, dict) or set(payload) != {'messages', 'prompt_version'}:
         raise ValueError('Invalid inference payload.')
-    if payload['prompt_version'] != PROMPT_VERSION:
+    if (not isinstance(payload['prompt_version'], str) or
+            payload['prompt_version'] not in SUPPORTED_PROMPT_VERSIONS):
         raise ValueError('Unsupported prompt version.')
     messages = payload['messages']
     if not isinstance(messages, list) or not 2 <= len(messages) <= 62 or len(messages) % 2:

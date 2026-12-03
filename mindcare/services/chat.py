@@ -9,13 +9,15 @@ from statistics import mean
 from django.conf import settings
 from django.db import OperationalError, transaction
 from django.db.models import Exists, OuterRef
+from django.utils import timezone
 from mindcare.api.common import consent, decrypt, encrypt, fail, local_today
 from mindcare.chat_contract import (InvalidChatOutput, PIPELINE_VERSION, PROMPT_VERSION, SPACE_ERROR_CODES,
-                                    format_messages, input_token_upper_bound, parse_result)
+                                    format_messages, input_token_upper_bound, is_brief_confirmation, parse_result)
 from mindcare.models import (AnalysisRun, ChatMessage, ChatSession, CheckIn,
                              JournalEntry, SafetyAlert)
 from mindcare.services.chat_safety import (FALLBACK_RESPONSE, SAFETY_RESPONSE,
-                                          asks_question, normalized)
+                                          asks_question, normalized, repeats_previous_reply,
+                                          REPETITION_RESPONSE)
 from mindcare.services.configuration import get_configured_callable
 
 
@@ -24,19 +26,62 @@ PUBLIC_FIELDS = {'stage', 'strategy', 'status', 'feedback'}
 LEGACY_PUBLIC_FIELDS = {'intent', 'action', 'rag_used', 'citations', 'safety_status', 'feedback'}
 
 
+class RepeatedChatOutput(InvalidChatOutput):
+    """The model echoed its previous reply instead of using the confirmation."""
+
+
 def public_metadata(message):
+    if message.role == 'user':
+        fields = {'client_message_id', 'extracted_checkin_proposal', 'proposal_status', 'confirmed_at'}
+        return {key: value for key, value in message.metadata.items() if key in fields}
     allowed = PUBLIC_FIELDS if message.metadata.get('pipeline_version') == PIPELINE_VERSION else LEGACY_PUBLIC_FIELDS
     return {key: value for key, value in message.metadata.items() if key in allowed}
 
 
 def reply_data(message, assistant):
     return {
-        'user_message': {'id': str(message.id), 'created_at': message.created_at},
+        'user_message': {'id': str(message.id), 'role': 'user', 'content': decrypt(message.content),
+                         'created_at': message.created_at, 'metadata': public_metadata(message)},
         'assistant_message': {'id': str(assistant.id), 'role': 'assistant',
+                              'reply_to_message_id': str(message.id),
                               'content': decrypt(assistant.content),
+                              'created_at': assistant.created_at,
                               'metadata': public_metadata(assistant)},
         'analysis_queued': message.metadata.get('analysis_queued') is True,
     }
+
+
+def reconcile_message(user, session_id, client_id, *, recover=False):
+    """Read a turn, or close an expired reservation without repeating inference.
+
+    The session lock is shared with reservation/finalization. A late provider
+    result sees the recovered reply and cannot overwrite it or create a second.
+    """
+    with transaction.atomic():
+        session = ChatSession.objects.select_for_update().filter(pk=session_id, user=user).first()
+        if session is None:
+            fail(404, 'SESSION_NOT_FOUND')
+        message = ChatMessage.objects.filter(session=session, role='user',
+                                              metadata__client_message_id=client_id).first()
+        if message is None:
+            return {'status': 'not_found', 'retry_after_seconds': 0}
+        assistant = ChatMessage.objects.filter(session=session, role='assistant', reply_to_message=message).first()
+        if assistant:
+            return {'status': 'completed', 'result': reply_data(message, assistant)}
+        seconds = max(settings.MINDCARE_CHAT_RECOVERY_SECONDS, settings.MINDCARE_ESCONV_TIMEOUT_SECONDS + 30)
+        remaining = max(0, int((message.created_at + timedelta(seconds=seconds) - timezone.now()).total_seconds()) + 1)
+        if remaining or not recover:
+            return {'status': 'pending' if remaining else 'stale', 'retry_after_seconds': remaining}
+        signal = SafetyAlert.objects.filter(trigger_message=message).exists()
+        assistant = ChatMessage.objects.create(
+            session=session, reply_to_message=message, role='assistant', message_type='text',
+            content=encrypt(SAFETY_RESPONSE if signal else
+                            'Lượt trò chuyện trước bị gián đoạn. Bạn có thể tiếp tục gửi tin nhắn; mình vẫn ở đây để lắng nghe.'),
+            metadata={'stage': None, 'strategy': None, 'status': 'safety_override' if signal else 'degraded',
+                      'pipeline_version': PIPELINE_VERSION, 'source_refs': [],
+                      'fallback_reason': 'INTERRUPTED_REQUEST'})
+        session.save(update_fields=['updated_at'])
+        return {'status': 'completed', 'result': reply_data(message, assistant)}
 
 
 def request_digest(content, allow_followup):
@@ -81,6 +126,7 @@ def sources_valid(user, refs):
             filters['completed_at'] = ref['version']
         else:
             filters['updated_at'] = ref['version']
+            filters['allow_ai_personalize' if ref['kind'] == 'check_in' else 'allow_ai_ref'] = True
         if not model.objects.filter(**filters).exists():
             return False
     return True
@@ -93,7 +139,7 @@ def context_entries(user):
     entries = []
     if consent(user, 'ai_checkin'):
         today = local_today(user)
-        rows = list(CheckIn.objects.filter(user=user, checkin_date__range=(today - timedelta(days=13), today))
+        rows = list(CheckIn.objects.filter(user=user, allow_ai_personalize=True, checkin_date__range=(today - timedelta(days=13), today))
                     .order_by('checkin_date'))
         refs = [_ref('check_in', row, {'chat_context', 'ai_checkin'}) for row in rows]
         for metric in ('stress_level', 'mood_level', 'anxiety_level', 'energy_level', 'sleep_hours'):
@@ -109,7 +155,7 @@ def context_entries(user):
                              'change': round(mean(recent) - mean(previous), 2) if enough else None,
                              'data_status': 'sufficient' if enough else 'insufficient_data'}, refs))
     if consent(user, 'ai_journal'):
-        for journal in JournalEntry.objects.filter(user=user).order_by('-experienced_at', '-id')[:3]:
+        for journal in JournalEntry.objects.filter(user=user, allow_ai_ref=True).order_by('-experienced_at', '-id')[:3]:
             entries.append(({'kind': 'journal', 'experienced_at': journal.experienced_at.isoformat(),
                              'content': decrypt(journal.content)[:1000]},
                             [_ref('journal', journal, {'chat_context', 'ai_journal'})]))
@@ -126,7 +172,9 @@ def context_entries(user):
                 scopes.add('ai_journal')
             if source.chat_message_id:
                 scopes.add('ai_chat')
-        if not all(consent(user, scope) for scope in scopes):
+        if (run.sources.filter(check_in__allow_ai_personalize=False).exists() or
+                run.sources.filter(journal__allow_ai_ref=False).exists() or
+                not all(consent(user, scope) for scope in scopes)):
             continue
         entries.append(({'kind': 'report', 'summary': run.report.summary[:1000],
                          'trend_metrics': run.report.trend_metrics,
@@ -271,6 +319,10 @@ def _reserve(user, session_id, content, client_id, allow_followup):
             SafetyAlert.objects.create(user=user, trigger_message=message, trigger_type='chat_signal',
                                        severity=signal['severity'], reason=encrypt(signal['reason'][:1000]),
                                        status='pending_review')
+        proposal = checkin_proposal(content, user)
+        if proposal:
+            message.metadata.update(extracted_checkin_proposal=proposal, proposal_status='pending')
+            message.save(update_fields=['metadata'])
         session.save(update_fields=['updated_at'])
         return session, message, signal, None
 
@@ -314,6 +366,9 @@ def send_message(user, session_id, content, client_id, allow_followup):
                 raise PermissionError('Context consent or source changed.')
             generated = get_configured_callable('MINDCARE_CHAT_RESPONDER')(payload)
             generated = parse_result(generated, settings.MINDCARE_CHAT_MAX_OUTPUT_CHARS)
+            if (is_brief_confirmation(content) and
+                    repeats_previous_reply(generated['response'], payload['messages'])):
+                raise RepeatedChatOutput('Repeated response after confirmation.')
             session.refresh_from_db()
             followup = session.state_json.get('followup_enabled', True) and allow_followup
             if not sources_valid(user, refs):
@@ -328,7 +383,10 @@ def send_message(user, session_id, content, client_id, allow_followup):
                             safety_status='checked', source_refs=refs, fallback_reason=None)
         except Exception as exc:
             provider_code = getattr(exc, 'code', None)
-            reason = (provider_code if isinstance(provider_code, str) and provider_code in SPACE_ERROR_CODES else
+            if isinstance(exc, RepeatedChatOutput):
+                reply = REPETITION_RESPONSE
+            reason = ('REPEATED_MODEL_OUTPUT' if isinstance(exc, RepeatedChatOutput) else
+                      provider_code if isinstance(provider_code, str) and provider_code in SPACE_ERROR_CODES else
                       'MODEL_TIMEOUT' if isinstance(exc, TimeoutError) else
                       'CONTEXT_CHANGED' if isinstance(exc, PermissionError) else
                       'INVALID_MODEL_OUTPUT' if isinstance(exc, (InvalidChatOutput, ValueError, TypeError)) else
@@ -339,6 +397,10 @@ def send_message(user, session_id, content, client_id, allow_followup):
         session = ChatSession.objects.select_for_update().filter(pk=session_id, user=user).first()
         if session is None:
             fail(404, 'SESSION_NOT_FOUND')
+        completed = ChatMessage.objects.filter(session=session, role='assistant', reply_to_message=message).first()
+        if completed:
+            message.refresh_from_db()
+            return reply_data(message, completed)
         if metadata['status'] == 'ok':
             # A session PATCH may have disabled questions while inference was
             # running. Recheck under the same lock that protects the final save.
@@ -351,10 +413,7 @@ def send_message(user, session_id, content, client_id, allow_followup):
                                 source_refs=[], fallback_reason='CONTEXT_CHANGED' if changed else 'OUTPUT_BLOCKED')
         assistant = ChatMessage.objects.create(session=session, reply_to_message=message, role='assistant',
                                                message_type='text', content=encrypt(reply), metadata=metadata)
-        proposal = checkin_proposal(content, user)
-        if proposal:
-            message.metadata.update(extracted_checkin_proposal=proposal, proposal_status='pending')
-            message.save(update_fields=['metadata'])
+        message.refresh_from_db()
         if metadata['status'] == 'ok':
             session.state_json = {**session.state_json, 'last_stage': metadata['stage'],
                                   'last_strategy': metadata['strategy'], 'pipeline_version': PIPELINE_VERSION}

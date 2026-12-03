@@ -10,6 +10,7 @@ from functools import wraps
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.conf import settings
+from django.core.exceptions import RequestDataTooBig
 from django.core.cache import cache
 from django.core import signing
 from django.http import HttpResponse, JsonResponse
@@ -65,6 +66,9 @@ def api(methods, roles=None):
                         fail(403, 'ROLE_FORBIDDEN')
                 return view(request, *args, **kwargs)
             except APIError as error:
+                if error.status >= 500:
+                    logger.warning('MindCare API error request_id=%s view=%s status=%s code=%s',
+                                   request.request_id, view.__name__, error.status, error.code)
                 response = JsonResponse({
                     'error': {'code': error.code, 'message': error.message, 'details': error.details},
                     'meta': {'request_id': request.request_id},
@@ -87,13 +91,17 @@ def api(methods, roles=None):
     return decorate
 
 
-def body(request, allowed, required=()):
-    if request.body and request.content_type != 'application/json':
+def body(request, allowed, required=(), *, max_bytes=65536):
+    try:
+        raw_body = request.body
+    except RequestDataTooBig:
+        fail(422, 'VALIDATION_ERROR', 'Request body is too large.')
+    if raw_body and request.content_type != 'application/json':
         fail(422, 'VALIDATION_ERROR', 'Content-Type must be application/json.')
-    if len(request.body) > 65536:
+    if len(raw_body) > max_bytes:
         fail(422, 'VALIDATION_ERROR', 'Request body is too large.')
     try:
-        payload = json.loads(request.body or b'{}')
+        payload = json.loads(raw_body or b'{}')
     except (ValueError, UnicodeDecodeError):
         fail(422, 'VALIDATION_ERROR', 'Expected a JSON object.')
     if not isinstance(payload, dict) or set(payload) - set(allowed) or set(required) - set(payload):
@@ -108,7 +116,11 @@ def text_value(value, name, max_length, *, blank=False):
 
 
 def choice(value, options, name='value'):
-    if value not in options:
+    try:
+        valid = value in options
+    except TypeError:
+        valid = False
+    if not valid:
         fail(422, 'VALIDATION_ERROR', f'Invalid {name}.')
     return value
 
@@ -188,10 +200,14 @@ def invalidate_sources(source_field, ids):
     ids = list(ids)
     if not ids:
         return 0
-    return AnalysisRun.objects.filter(
+    queryset = AnalysisRun.objects.filter(
         sources__in=AnalysisSource.objects.filter(**{f'{source_field}__in': ids}),
         status='completed',
-    ).distinct().update(status='outdated')
+    ).distinct()
+    # Input checks are invalidated too, but are not reports in the API count.
+    count = queryset.exclude(data_quality__has_key='input_review').count()
+    queryset.update(status='outdated')
+    return count
 
 
 def consent(user, scope):

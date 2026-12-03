@@ -11,6 +11,7 @@ https://docs.djangoproject.com/en/5.1/ref/settings/
 """
 
 import os
+import sys
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -93,6 +94,8 @@ if DATABASE_URL:
             'PASSWORD': unquote(parsed_database_url.password or ''),
             'HOST': parsed_database_url.hostname or '',
             'PORT': parsed_database_url.port or '',
+            'CONN_MAX_AGE': 0 if 'test' in sys.argv else int(os.getenv('DJANGO_CONN_MAX_AGE', '60')),
+            'CONN_HEALTH_CHECKS': True,
             'OPTIONS': {
                 key: values[-1]
                 for key, values in database_options.items()
@@ -172,13 +175,20 @@ MINDCARE_SAFETY_DETECTOR = os.getenv(
     'MINDCARE_SAFETY_DETECTOR',
     'mindcare.services.chat_safety.detect_safety',
 )
-MINDCARE_DEEP_ANALYZER = os.getenv('MINDCARE_DEEP_ANALYZER')
+MINDCARE_DEEP_ANALYZER = os.getenv(
+    'MINDCARE_DEEP_ANALYZER', 'mindcare.integrations.openrouter_reports.analyze',
+)
+OPENROUTER_API_KEY = os.getenv('OPENROUTER_API_KEY', '').strip()
+# Empty selects an available free text model from OpenRouter's live catalog.
+OPENROUTER_REPORT_MODEL = os.getenv('OPENROUTER_REPORT_MODEL', '').strip()
+OPENROUTER_REPORT_TIMEOUT_SECONDS = float(os.getenv('OPENROUTER_REPORT_TIMEOUT_SECONDS', '90'))
+OPENROUTER_REPORT_MAX_TOKENS = int(os.getenv('OPENROUTER_REPORT_MAX_TOKENS', '2400'))
 MINDCARE_DATA_ENCRYPTION_KEY = os.getenv('MINDCARE_DATA_ENCRYPTION_KEY', '')
 MINDCARE_PASSWORD_RESET_URL = os.getenv('MINDCARE_PASSWORD_RESET_URL', '')
 MINDCARE_CONTACT_INVITATION_URL = os.getenv('MINDCARE_CONTACT_INVITATION_URL', '')
 MINDCARE_CHAT_RESPONDER = os.getenv(
     'MINDCARE_CHAT_RESPONDER',
-    'mindcare.integrations.esconv.respond',
+    'mindcare.integrations.modal_esconv.respond',
 )
 MINDCARE_CHAT_OUTPUT_GUARD = os.getenv(
     'MINDCARE_CHAT_OUTPUT_GUARD',
@@ -187,17 +197,29 @@ MINDCARE_CHAT_OUTPUT_GUARD = os.getenv(
 MINDCARE_ESCONV_SPACE_URL = os.getenv(
     'MINDCARE_ESCONV_SPACE_URL', 'https://vietcristal-mindcare-esconv.hf.space',
 )
-MINDCARE_ESCONV_MODEL_REF = 'VietCristal/mindcare-esconv'
+AI_MODEL_URL = os.getenv(
+    'AI_MODEL_URL',
+    'https://nhatminhledao2004--mindcare-esconv-mindcare-generate.us-east.modal.run',
+)
+MODAL_PROXY_KEY = os.getenv('MODAL_PROXY_KEY', '')
+MODAL_PROXY_SECRET = os.getenv('MODAL_PROXY_SECRET', '')
+MINDCARE_ESCONV_MODEL_REF = os.getenv('MINDCARE_ESCONV_MODEL_REF', 'modal:mindcare-esconv/MindCare.generate')
 MINDCARE_ESCONV_API_NAME = os.getenv('MINDCARE_ESCONV_API_NAME', 'generate_chat')
 MINDCARE_ESCONV_HF_TOKEN = os.getenv('MINDCARE_ESCONV_HF_TOKEN', '')
-MINDCARE_ESCONV_TIMEOUT_SECONDS = float(os.getenv('MINDCARE_ESCONV_TIMEOUT_SECONDS', '120'))
+MINDCARE_ESCONV_TIMEOUT_SECONDS = float(os.getenv('MINDCARE_ESCONV_TIMEOUT_SECONDS', '300'))
 # A conservative byte-level token bound; the Space checks exact template tokens.
 MINDCARE_CHAT_MAX_INPUT_TOKENS = int(os.getenv('MINDCARE_CHAT_MAX_INPUT_TOKENS', '8192'))
 MINDCARE_CHAT_MAX_OUTPUT_CHARS = int(os.getenv('MINDCARE_CHAT_MAX_OUTPUT_CHARS', '4000'))
+MINDCARE_CHAT_RECOVERY_SECONDS = int(os.getenv('MINDCARE_CHAT_RECOVERY_SECONDS', '180'))
 MINDCARE_CHAT_ANALYSIS_ENQUEUE = os.getenv('MINDCARE_CHAT_ANALYSIS_ENQUEUE', '')
 MINDCARE_RAG_MANIFEST = os.getenv('MINDCARE_RAG_MANIFEST', '')
 MINDCARE_RAG_EMBEDDING_MODEL = os.getenv('MINDCARE_RAG_EMBEDDING_MODEL', '')
 MINDCARE_ALERT_DELIVERY_ENQUEUE = os.getenv('MINDCARE_ALERT_DELIVERY_ENQUEUE', '')
-MINDCARE_ANALYSIS_ENQUEUE = os.getenv('MINDCARE_ANALYSIS_ENQUEUE', '')
+MINDCARE_ANALYSIS_ENQUEUE = os.getenv(
+    'MINDCARE_ANALYSIS_ENQUEUE', 'mindcare.services.analysis_jobs.enqueue',
+)
 MINDCARE_PIPELINE_VERSION = os.getenv('MINDCARE_PIPELINE_VERSION', 'mindcare-v1')
 MINDCARE_ALERT_SENDER = os.getenv('MINDCARE_ALERT_SENDER', '')
+
+# Journal image data URLs are limited to 4 MiB decoded; other JSON endpoints keep 64 KiB limits.
+DATA_UPLOAD_MAX_MEMORY_SIZE = 6 * 1024 * 1024
