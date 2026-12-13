@@ -17,9 +17,11 @@ Including another URLconf
 from django.contrib import admin
 from django.urls import include, path
 
+from config.views import healthz
 from mindcare.api.swagger import openapi_schema, swagger_ui
 
 urlpatterns = [
+    path('healthz', healthz, name='healthz'),
     path('admin/', admin.site.urls),
     path('api/v1/openapi.json', openapi_schema, name='openapi-schema'),
     path('api/v1/docs/', swagger_ui, name='swagger-ui'),

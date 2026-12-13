@@ -217,7 +217,12 @@ def consent(user, scope):
 
 
 def rate_limit(request, bucket, max_calls, seconds, identity=''):
-    remote = request.META.get('REMOTE_ADDR', '')
+    # On Render REMOTE_ADDR is the internal proxy for every user and
+    # X-Forwarded-For's first entry is caller-forgeable; the edge sets
+    # CF-Connecting-IP. Locally/directly, trust no forwarded header.
+    remote = ((request.META.get('HTTP_CF_CONNECTING_IP', '').strip()
+               if getattr(settings, 'BEHIND_RENDER_PROXY', False) else '')
+              or request.META.get('REMOTE_ADDR', ''))
     key = 'mindcare:rate:' + hashlib.sha256(
         f'{bucket}:{remote}:{identity}'.encode()).hexdigest()
     if cache.add(key, 1, timeout=seconds):

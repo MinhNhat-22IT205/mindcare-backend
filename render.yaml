@@ -1,0 +1,41 @@
+# MindCare web/API only on Render Free (Singapore).
+# Deliberately NO worker/cron service: Render Free does not offer them, and
+# analysis jobs need a separate lifecycle decision (see free-hosting report).
+# Keep $0 by not adding a payment method; exceeding free quotas then
+# suspends/stops builds instead of billing. Secrets are sync:false so Render
+# prompts for them in the dashboard and they never live in Git.
+services:
+  - type: web
+    name: mindcare-backend
+    runtime: python
+    plan: free
+    region: singapore
+    branch: deploy/render-free
+    autoDeployTrigger: off
+    healthCheckPath: /healthz
+    # collectstatic needs no DB/secret; DEBUG=true only for this build step.
+    buildCommand: pip install -r requirements.txt && DJANGO_DEBUG=true python manage.py collectstatic --noinput
+    # 1 worker: rate limiting uses the in-process cache. Timeout must exceed
+    # the 300s synchronous Modal chat call. Migrations are a separate
+    # one-off step, never run on every boot/wake.
+    startCommand: gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 360 --graceful-timeout 30 --keep-alive 5 --access-logfile - --error-logfile -
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.3
+      - key: DJANGO_DEBUG
+        value: "false"
+      # Public hostname is added from RENDER_EXTERNAL_HOSTNAME in settings.
+      - key: DATABASE_URL
+        sync: false
+      - key: DJANGO_SECRET_KEY
+        sync: false
+      - key: MINDCARE_DATA_ENCRYPTION_KEY
+        sync: false
+      - key: MODAL_PROXY_KEY
+        sync: false
+      - key: MODAL_PROXY_SECRET
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: DJANGO_CORS_ALLOWED_ORIGINS
+        sync: false
