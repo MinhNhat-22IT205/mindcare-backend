@@ -8,7 +8,7 @@ from django.utils import timezone
 from mindcare.api.common import decrypt, token_for
 from mindcare.models import AnalysisRun, CheckIn, JournalEntry, SafetyAlert, User, UserConsent
 from mindcare.services.deep_analysis import DeepAnalysisService
-from mindcare.services.input_analysis import input_safety
+from mindcare.services.input_analysis import input_safety, analyze_input
 from mindcare.services.analysis_errors import ReportAnalysisError
 
 
@@ -240,6 +240,23 @@ class InputAnalysisTests(TestCase):
         pending = self.call('get', '/me/input-reviews').json()['data']['items']
         self.assertNotIn(review['run_id'], [item['run_id'] for item in pending])
         self.assertEqual(self.answer(review).status_code, 409)
+
+    def test_pending_reviews_use_bounded_queries_and_still_hide_stale_sources(self):
+        records = []
+        for index in range(20):
+            record = CheckIn.objects.create(user=self.user,
+                checkin_date=timezone.localdate() - timedelta(days=index), recorded_at=timezone.now(),
+                mood_level=1, sleep_hours=4, allow_ai_personalize=False)
+            records.append(record)
+            analyze_input(record)
+        with self.assertNumQueries(3):
+            response = self.call('get', '/me/input-reviews')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.json()['data']['items']), 20)
+        CheckIn.objects.filter(id=records[0].id).update(updated_at=timezone.now() + timedelta(seconds=1))
+        with self.assertNumQueries(3):
+            response = self.call('get', '/me/input-reviews')
+        self.assertEqual(len(response.json()['data']['items']), 19)
 
     def test_same_journal_text_and_image_keep_skipped_review_closed(self):
         import base64

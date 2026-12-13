@@ -262,6 +262,7 @@ def _query_parameters(method: str, path: str) -> list[dict[str, Any]]:
     extras: dict[str, list[dict[str, Any]]] = {
         "/me/preferences": [],
         "/me/checkins": [_query("today", "boolean", False)],
+        "/me/journals": [_query("include_content", "boolean", False)],
         "/community/posts": [_query("mine", "boolean", False), _query("topic"), _query("page", "integer", 1), _query("limit", "integer", 20)],
         "/admin/community/reports": [_query("status", default="open"), _query("page", "integer", 1), _query("limit", "integer", 20)],
         "/me/data-export": [

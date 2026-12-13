@@ -1382,7 +1382,7 @@ Path: checkin_id=UUID
 **Input / Request:**
 
 ```text
-Query: from; to; page; limit; sort=created_at:desc (giới hạn)
+Query: from; to; page; limit; include_content=true|false (mặc định false); sort=created_at:desc (giới hạn)
 ```
 
 **Backend xử lý theo thứ tự:**
@@ -1391,6 +1391,7 @@ Query: from; to; page; limit; sort=created_at:desc (giới hạn)
 2. SELECT JOURNAL_ENTRIES theo user_id và experienced_at; sort có allowlist, phân trang.
 3. Không giải mã nội dung toàn bộ các trang để tính preview nếu không cần; nếu có preview, chỉ giải mã các record đã được trả và cắt ngắn.
 4. Không trả dữ liệu journal người khác dù actor có role admin.
+5. `include_content=true` bổ sung `content` đầy đủ cho các record trong trang để FE tìm kiếm mà không gọi chi tiết từng bài. Luôn giữ `preview` và `has_image`; không trả hoặc tải blob `image_data` từ database trong API danh sách. Ảnh chỉ tải qua API chi tiết khi người dùng xem bài/thư viện.
 
 **Validation / quyền bắt buộc:**
 

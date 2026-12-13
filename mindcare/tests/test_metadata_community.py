@@ -8,6 +8,8 @@ from unittest.mock import patch
 from PIL import Image
 from django.core.cache import cache
 from django.test import TestCase, override_settings
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from mindcare.api.common import decrypt, encrypt, token_for
@@ -77,6 +79,28 @@ class MetadataCommunityTests(TestCase):
         response = self.call('patch', f'/me/journals/{item.id}', {'image_data': None})
         self.assertIsNone(response.json()['data']['image_data'])
         self.assertFalse(response.json()['data']['has_image'])
+
+    def test_journal_list_can_include_full_text_without_loading_image_blobs(self):
+        content = ('Nội dung dài có thể tìm kiếm. ' * 20).strip()
+        row = self.journal(content=content, image_data=self.image())
+        JournalEntry.objects.create(user=self.other, content=encrypt('private other user'), experienced_at=timezone.now())
+        with CaptureQueriesContext(connection) as queries:
+            response = self.call('get', '/me/journals?include_content=true&limit=100')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(queries), 4)
+        items = response.json()['data']['items']
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]['id'], row['id'])
+        self.assertEqual(items[0]['content'], content)
+        self.assertEqual(items[0]['preview'], content[:120])
+        self.assertTrue(items[0]['has_image'])
+        self.assertNotIn('image_data', items[0])
+        select = next(query['sql'] for query in queries if 'FROM "journal_entries"' in query['sql'] and 'COUNT(' not in query['sql'])
+        self.assertNotIn('"journal_entries"."image_data",', select)
+        default = self.call('get', '/me/journals').json()['data']['items'][0]
+        self.assertNotIn('content', default)
+        self.assertNotIn('image_data', default)
+        self.assertEqual(self.call('get', '/me/journals?include_content=invalid').status_code, 422)
 
     def test_image_rejects_external_svg_mime_spoof_and_broken_data(self):
         for value in ['https://example.com/photo.jpg', 'data:image/svg+xml;base64,PHN2Zy8+', 'data:image/png;base64,AAAA', self.image().replace('image/png', 'image/jpeg')]:

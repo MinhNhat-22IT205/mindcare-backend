@@ -2,6 +2,7 @@ from datetime import timedelta
 from zoneinfo import ZoneInfo
 
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from mindcare.api.common import (api, body, date_range, decrypt, encrypt,
@@ -123,7 +124,7 @@ def require_journal_checkin(user, experienced_at):
     return checkin
 
 
-def journal_data(item, *, preview=False, checkins_by_day=None):
+def journal_data(item, *, preview=False, include_content=False, checkins_by_day=None):
     # Mood is read from the day's check-in, never copied into a second editable record.
     day = journal_day(item.user, item.experienced_at)
     checkin = (checkins_by_day.get(day) if checkins_by_day is not None else
@@ -134,7 +135,8 @@ def journal_data(item, *, preview=False, checkins_by_day=None):
               'tag': checkin.mood_label if checkin else '',
               'emotions': checkin.emotions if checkin else [],
               'mood_score': checkin.mood_level if checkin else None,
-              'allow_ai_ref': item.allow_ai_ref, 'has_image': bool(item.image_data),
+              'allow_ai_ref': item.allow_ai_ref,
+              'has_image': item._has_image if hasattr(item, '_has_image') else bool(item.image_data),
               'ai_estimate_label': item.ai_estimate_label,
               'ai_estimate_score': item.ai_estimate_score,
               'ai_estimate_model': item.ai_estimate_model,
@@ -142,7 +144,10 @@ def journal_data(item, *, preview=False, checkins_by_day=None):
               'experienced_at': item.experienced_at, 'created_at': item.created_at,
               'updated_at': item.updated_at}
     if preview:
-        result['preview'] = decrypt(item.content)[:120]
+        content = decrypt(item.content)
+        result['preview'] = content[:120]
+        if include_content:
+            result['content'] = content
     else:
         result['content'] = decrypt(item.content)
         result['image_data'] = decrypt(item.image_data) if item.image_data else None
@@ -154,11 +159,16 @@ def journals(request):
     user = request.api_user
     if request.method == 'GET':
         start, end = date_range(request, user, default_days=30, max_days=366)
-        queryset = JournalEntry.objects.select_related('user').filter(user=user, experienced_at__date__range=(start, end)).order_by('-created_at', '-id')
+        include_content = choice(request.GET.get('include_content', 'false'), {'true', 'false'}, 'include_content') == 'true'
+        # List pages need image presence, not encrypted image blobs from the database.
+        queryset = (JournalEntry.objects.select_related('user').defer('image_data')
+                    .annotate(_has_image=~Q(image_data=''))
+                    .filter(user=user, experienced_at__date__range=(start, end)).order_by('-created_at', '-id'))
         checkins_by_day = {row.checkin_date: row for row in CheckIn.objects.filter(
             user=user, checkin_date__range=(start - timedelta(days=1), end + timedelta(days=1)))}
         return respond(request, page(request, queryset,
-            lambda item: journal_data(item, preview=True, checkins_by_day=checkins_by_day), 20))
+            lambda item: journal_data(item, preview=True, include_content=include_content,
+                                      checkins_by_day=checkins_by_day), 20))
     data = body(request, JOURNAL_FIELDS, {'content'}, max_bytes=JOURNAL_BODY_BYTES)
     content = text_value(data['content'], 'content', 10000)
     experienced_at = parse_datetime(data['experienced_at']) if data.get('experienced_at') else timezone.now()

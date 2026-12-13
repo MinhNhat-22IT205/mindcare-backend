@@ -78,17 +78,25 @@ def review_data(run):
             'rules_version': run.pipeline_version, 'truth_verified': False}
 
 
-def source_current(run):
+def source_current(run, *, permitted_scopes=None):
     review = run.data_quality.get('input_review', {})
     if not review or run.status != 'completed':
         return False
     versions = review['source_versions']
-    sources = list(run.sources.select_related('check_in', 'journal'))
+    sources = (run.current_review_sources if hasattr(run, 'current_review_sources') else
+               list(run.sources.select_related('check_in', 'journal')))
     records = [source.check_in or source.journal for source in sources]
     if not records or any(record is None for record in records):
         return False
-    if len(records) > 1 and not all(_permitted(record) for record in records):
-        return False
+    if len(records) > 1:
+        def permitted(record):
+            if permitted_scopes is None:
+                return _permitted(record)
+            if isinstance(record, CheckIn):
+                return record.allow_ai_personalize and permitted_scopes.get('ai_checkin', False)
+            return record.allow_ai_ref and permitted_scopes.get('ai_journal', False)
+        if not all(permitted(record) for record in records):
+            return False
     return {str(record.id): record.updated_at.isoformat() for record in records} == versions
 
 
