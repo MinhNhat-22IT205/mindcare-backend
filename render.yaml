@@ -1,6 +1,7 @@
-# MindCare web/API only on Render Free (Singapore).
-# Deliberately NO worker/cron service: Render Free does not offer them, and
-# analysis jobs need a separate lifecycle decision (see free-hosting report).
+# MindCare on a single Render Free web service (Singapore).
+# Render Free offers no separate worker/cron service, so scripts/render_start.sh
+# runs the AI report worker (process_analysis_jobs) alongside Gunicorn in this
+# one service. Both sleep and wake together and share 0.1 CPU / 512 MB.
 # Keep $0 by not adding a payment method; exceeding free quotas then
 # suspends/stops builds instead of billing. Secrets are sync:false so Render
 # prompts for them in the dashboard and they never live in Git.
@@ -15,10 +16,11 @@ services:
     healthCheckPath: /healthz
     # collectstatic needs no DB/secret; DEBUG=true only for this build step.
     buildCommand: pip install -r requirements.txt && DJANGO_DEBUG=true python manage.py collectstatic --noinput
-    # 1 worker: rate limiting uses the in-process cache. Timeout must exceed
-    # the 300s synchronous Modal chat call. Migrations are a separate
-    # one-off step, never run on every boot/wake.
-    startCommand: gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 360 --graceful-timeout 30 --keep-alive 5 --access-logfile - --error-logfile -
+    # Worker in the background, Gunicorn (1 worker x 4 threads, 360s timeout
+    # for the synchronous Modal chat call) in the foreground. Migrations are
+    # a separate one-off step, never run on every boot/wake. Invoked through
+    # bash so it does not depend on the file's executable bit.
+    startCommand: bash scripts/render_start.sh
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.3
