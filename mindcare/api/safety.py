@@ -62,12 +62,17 @@ def contact_data(item):
             'relationship': item.relationship, 'contact_type': item.contact_type,
             'contact_value': decrypt(item.contact_value_encrypted),
             'verification_status': item.verification_status,
+            'is_active': item.is_active, 'is_safe_contact': item.is_safe_contact,
             'verified_at': item.verified_at,
-            'alert_sharing_enabled': item.verification_status == 'verified' and
+            'alert_sharing_enabled': item.is_active and item.is_safe_contact and item.verification_status == 'verified' and
             consent(item.user, f'share_alert_contact:{item.id}')}
 
 
 def revoke_contact(item):
+    from mindcare.api.risk_safety import _apply_contact_auto_alert_consent, _apply_contact_email_alert_consent
+
+    _apply_contact_auto_alert_consent(item.user, item, False)
+    _apply_contact_email_alert_consent(item.user, item, False)
     scope = f'share_alert_contact:{item.id}'
     if consent(item.user, scope):
         UserConsent.objects.create(user=item.user, scope=scope, action='revoke', policy_version='v1.0')
@@ -100,30 +105,35 @@ def contacts(request):
 
 @api({'PATCH', 'DELETE'}, {'user'})
 def contact_detail(request, contact_id):
-    item = owned(TrustedContact, request.api_user, contact_id)
     if request.method == 'DELETE':
         with transaction.atomic():
+            item = owned(TrustedContact, request.api_user, contact_id, for_update=True)
             revoke_contact(item)
             item.delete()
         return respond(request, status=204)
     data = body(request, {'display_name', 'relationship', 'contact_type', 'contact_value'})
     if not data:
         fail(422, 'VALIDATION_ERROR')
-    old_kind = item.contact_type
-    old_value = decrypt(item.contact_value_encrypted)
-    new_kind = choice(data.get('contact_type', old_kind), {'email', 'phone'}, 'contact_type')
-    new_value = contact_value(new_kind, data.get('contact_value', old_value))
-    if (old_kind, old_value) != (new_kind, new_value):
-        for other in TrustedContact.objects.filter(user=request.api_user, contact_type=new_kind).exclude(id=item.id):
-            if decrypt(other.contact_value_encrypted) == new_value:
-                fail(409, 'CONTACT_ALREADY_EXISTS')
     with transaction.atomic():
+        item = owned(TrustedContact, request.api_user, contact_id, for_update=True)
+        old_kind = item.contact_type
+        old_value = decrypt(item.contact_value_encrypted)
+        new_kind = choice(data.get('contact_type', old_kind), {'email', 'phone'}, 'contact_type')
+        new_value = contact_value(new_kind, data.get('contact_value', old_value))
         if (old_kind, old_value) != (new_kind, new_value):
+            for other in TrustedContact.objects.filter(user=request.api_user, contact_type=new_kind).exclude(id=item.id):
+                if decrypt(other.contact_value_encrypted) == new_value:
+                    fail(409, 'CONTACT_ALREADY_EXISTS')
             revoke_contact(item)
             item.contact_type = new_kind
             item.contact_value_encrypted = encrypt(new_value)
             item.verification_status = 'pending'
             item.verified_at = None
+            item.phone_verification_status = 'unverified'
+            item.recipient_acceptance_status = 'pending'
+            item.otp_code_hash = ''
+            item.otp_expires_at = None
+            item.otp_attempt_count = 0
         if 'display_name' in data:
             item.display_name = text_value(data['display_name'], 'display_name', 255)
         if 'relationship' in data:
@@ -139,15 +149,28 @@ def contact_verification(request, contact_id):
     body(request, set())
     rate_limit(request, 'contact-invite', 5, 3600, str(request.api_user.id))
     item = owned(TrustedContact, request.api_user, contact_id)
-    if item.verification_status != 'pending':
+    if not item.is_active or not item.is_safe_contact:
+        fail(409, 'CONTACT_NOT_ELIGIBLE')
+    if item.verification_status != 'pending' and not (
+        item.contact_type == 'email' and item.verification_status == 'verified'
+        and item.recipient_acceptance_status == 'pending'
+    ):
         fail(409, 'ALREADY_VERIFIED')
     if item.contact_type != 'email' or not getattr(settings, 'MINDCARE_CONTACT_INVITATION_URL', ''):
         fail(503, 'PROVIDER_UNAVAILABLE')
     token = signed_invitation(item)
     link = f'{settings.MINDCARE_CONTACT_INVITATION_URL}?token={token}'
     try:
-        send_mail('MindCare contact invitation', link, settings.DEFAULT_FROM_EMAIL,
-                  [decrypt(item.contact_value_encrypted)], fail_silently=False)
+        from mindcare.safety_engine.templates import safe_sms_display_name
+
+        sender_name = safe_sms_display_name(request.api_user.display_name)
+        message = (f'{sender_name} mời bạn làm người liên hệ tin cậy trên MindCare.\n'
+                   'Bạn có thể chọn đồng ý nhận email cảnh báo khi người này cần hỗ trợ khẩn cấp.\n\n'
+                   f'Mở liên kết để trả lời lời mời.\n{link}')
+        sent = send_mail('MindCare — Lời mời liên hệ tin cậy', message, settings.DEFAULT_FROM_EMAIL,
+                         [decrypt(item.contact_value_encrypted)], fail_silently=False)
+        if sent != 1:
+            fail(503, 'PROVIDER_UNAVAILABLE')
     except Exception:
         fail(503, 'PROVIDER_UNAVAILABLE')
     return respond(request, {'contact_id': str(item.id), 'verification_request_status': 'sent',
@@ -155,17 +178,28 @@ def contact_verification(request, contact_id):
 
 
 def invitation(request, decision):
-    data = body(request, {'token'}, {'token'})
-    item = verified_invitation(data['token'])
+    data = body(request, {'token', 'accept_email_alerts'}, {'token'})
+    accept_email_alerts = boolean(data.get('accept_email_alerts', False), 'accept_email_alerts')
+    invited = verified_invitation(data['token'])
     with transaction.atomic():
-        item = TrustedContact.objects.select_for_update().get(pk=item.pk)
-        if item.verification_status != 'pending':
+        item = TrustedContact.objects.select_for_update().filter(pk=invited.pk).first()
+        if (item is None or item.contact_value_encrypted != invited.contact_value_encrypted or item.contact_type != 'email'
+                or not item.is_active or not item.is_safe_contact):
+            fail(400, 'INVALID_OR_EXPIRED_INVITATION')
+        if item.verification_status != 'pending' and not (
+            item.verification_status == 'verified' and item.recipient_acceptance_status == 'pending'
+            and (accept_email_alerts or decision == 'declined')
+        ):
             fail(409, 'INVITATION_ALREADY_HANDLED')
         if decision == 'declined':
             revoke_contact(item)
         item.verification_status = decision
         item.verified_at = timezone.now() if decision == 'verified' else None
-        item.save(update_fields=['verification_status', 'verified_at'])
+        if decision == 'declined':
+            item.recipient_acceptance_status = 'declined'
+        elif accept_email_alerts:
+            item.recipient_acceptance_status = 'accepted'
+        item.save(update_fields=['verification_status', 'verified_at', 'recipient_acceptance_status'])
     return respond(request, status=204)
 
 
@@ -288,8 +322,8 @@ def review_alert(request, alert_id):
         item.save(update_fields=['status', 'reviewed_at'])
         eligible = []
         if decision == 'approve':
-            eligible = [c for c in TrustedContact.objects.filter(user=item.user,
-                        verification_status='verified') if consent(item.user, f'share_alert_contact:{c.id}')]
+            eligible = [c for c in TrustedContact.objects.filter(user=item.user, is_active=True,
+                        is_safe_contact=True, verification_status='verified') if consent(item.user, f'share_alert_contact:{c.id}')]
             if eligible and not getattr(settings, 'MINDCARE_ALERT_DELIVERY_ENQUEUE', ''):
                 fail(503, 'JOB_QUEUE_UNAVAILABLE')
             AlertDelivery.objects.bulk_create([AlertDelivery(alert=item, trusted_contact=c,

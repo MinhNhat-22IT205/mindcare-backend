@@ -3,6 +3,7 @@ import hashlib
 import json
 import logging
 import re
+import time
 from datetime import date, timedelta
 from statistics import mean
 
@@ -11,8 +12,12 @@ from django.db import OperationalError, transaction
 from django.db.models import Exists, OuterRef
 from django.utils import timezone
 from mindcare.api.common import consent, decrypt, encrypt, fail, local_today
-from mindcare.chat_contract import (InvalidChatOutput, PIPELINE_VERSION, PROMPT_VERSION, SPACE_ERROR_CODES,
-                                    format_messages, input_token_upper_bound, is_brief_confirmation, parse_result)
+from mindcare.chat_contract import (
+    InvalidChatOutput, PIPELINE_VERSION, PROMPT_VERSION_V2, PROMPT_VERSION_V3,
+    SPACE_ERROR_CODES, SUPPORTED_PROMPT_VERSIONS, default_diagnostics,
+    format_messages, input_token_upper_bound, is_brief_confirmation,
+    parse_model_output, sanitize_diagnostics,
+)
 from mindcare.models import (AnalysisRun, ChatMessage, ChatSession, CheckIn,
                              JournalEntry, SafetyAlert)
 from mindcare.services.chat_safety import (FALLBACK_RESPONSE, SAFETY_RESPONSE,
@@ -35,11 +40,18 @@ def public_metadata(message):
         fields = {'client_message_id', 'extracted_checkin_proposal', 'proposal_status', 'confirmed_at'}
         return {key: value for key, value in message.metadata.items() if key in fields}
     allowed = PUBLIC_FIELDS if message.metadata.get('pipeline_version') == PIPELINE_VERSION else LEGACY_PUBLIC_FIELDS
-    return {key: value for key, value in message.metadata.items() if key in allowed}
+    metadata = {key: value for key, value in message.metadata.items() if key in allowed}
+    if metadata.get('status') == 'degraded':
+        reason = message.metadata.get('fallback_reason')
+        if reason in ('INVALID_MODEL_OUTPUT', 'MODEL_OUTPUT_TRUNCATED'):
+            metadata['fallback_kind'] = 'invalid_response'
+        elif reason in ('MODEL_UNAVAILABLE', 'MODEL_TIMEOUT'):
+            metadata['fallback_kind'] = 'connection'
+    return metadata
 
 
 def reply_data(message, assistant):
-    return {
+    result = {
         'user_message': {'id': str(message.id), 'role': 'user', 'content': decrypt(message.content),
                          'created_at': message.created_at, 'metadata': public_metadata(message)},
         'assistant_message': {'id': str(assistant.id), 'role': 'assistant',
@@ -49,6 +61,9 @@ def reply_data(message, assistant):
                               'metadata': public_metadata(assistant)},
         'analysis_queued': message.metadata.get('analysis_queued') is True,
     }
+    if assistant.metadata.get('safety_guidance'):
+        result['safety_guidance'] = assistant.metadata['safety_guidance']
+    return result
 
 
 def reconcile_message(user, session_id, client_id, *, recover=False):
@@ -185,10 +200,29 @@ def context_entries(user):
     return entries
 
 
-def build_context(session, content, followup_allowed):
+def active_prompt_version():
+    configured = getattr(settings, 'MINDCARE_CHAT_PROMPT_VERSION', '') or ''
+    if configured in SUPPORTED_PROMPT_VERSIONS:
+        return configured
+    if getattr(settings, 'MINDCARE_AI_MODEL_TARGET', 'qwen35') == 'llama':
+        return PROMPT_VERSION_V2
+    return PROMPT_VERSION_V3
+
+
+def active_model_version():
+    configured = getattr(settings, 'MINDCARE_MODEL_VERSION', '') or ''
+    if configured:
+        return configured
+    if getattr(settings, 'MINDCARE_AI_MODEL_TARGET', 'qwen35') == 'llama':
+        return 'meta-llama/Llama-3.1-8B-Instruct+esconv_sra'
+    return settings.MINDCARE_ESCONV_MODEL_REF
+
+
+def build_context(session, content, followup_allowed, *, prompt_version=None):
+    version = prompt_version or active_prompt_version()
     budget = settings.MINDCARE_CHAT_MAX_INPUT_TOKENS
     facts, refs, history = [], [], []
-    if input_token_upper_bound(format_messages(content, followup_allowed)) > budget:
+    if input_token_upper_bound(format_messages(content, followup_allowed, prompt_version=version)) > budget:
         fail(422, 'CONTEXT_TOO_LONG')
     # Prioritize recent conversation turns over supplementary data.
     assistants = ChatMessage.objects.filter(
@@ -202,18 +236,24 @@ def build_context(session, content, followup_allowed):
         turn = [{'role': 'user', 'content': decrypt(assistant.reply_to_message.content)},
                 {'role': 'assistant', 'content': decrypt(assistant.content)}]
         candidate = turn + history
-        if input_token_upper_bound(format_messages(content, followup_allowed, history=candidate)) > budget:
+        if input_token_upper_bound(
+            format_messages(content, followup_allowed, history=candidate, prompt_version=version)
+        ) > budget:
             break
         history = candidate
         refs.extend(source_refs)
     for fact, source_refs in context_entries(session.user):
         candidate = facts + [fact]
-        if input_token_upper_bound(format_messages(content, followup_allowed, candidate, history)) <= budget:
+        if input_token_upper_bound(
+            format_messages(content, followup_allowed, candidate, history, prompt_version=version)
+        ) <= budget:
             facts = candidate
             refs.extend(source_refs)
     refs = list({(ref['kind'], ref['id']): ref for ref in refs}.values())
-    payload = {'messages': format_messages(content, followup_allowed, facts, history),
-               'prompt_version': PROMPT_VERSION}
+    payload = {
+        'messages': format_messages(content, followup_allowed, facts, history, prompt_version=version),
+        'prompt_version': version,
+    }
     return payload, refs, facts
 
 
@@ -291,12 +331,13 @@ def _reserve(user, session_id, content, client_id, allow_followup):
         if session is None:
             fail(404, 'SESSION_NOT_FOUND')
         if existing := find_existing(session, client_id, content, allow_followup):
-            return session, None, None, existing
+            return session, None, None, existing, None
         replies = ChatMessage.objects.filter(session=session, role='assistant', reply_to_message_id=OuterRef('pk'))
         if ChatMessage.objects.filter(session=session, role='user').annotate(replied=Exists(replies)).filter(replied=False).exists():
             fail(409, 'MESSAGE_IN_PROGRESS')
         followup = session.state_json.get('followup_enabled', True) and allow_followup
-        if input_token_upper_bound(format_messages(content, followup)) > settings.MINDCARE_CHAT_MAX_INPUT_TOKENS:
+        version = active_prompt_version()
+        if input_token_upper_bound(format_messages(content, followup, prompt_version=version)) > settings.MINDCARE_CHAT_MAX_INPUT_TOKENS:
             fail(422, 'CONTEXT_TOO_LONG')
         message = ChatMessage.objects.create(session=session, role='user', message_type='text',
                                              content=encrypt(content), metadata={
@@ -305,26 +346,58 @@ def _reserve(user, session_id, content, client_id, allow_followup):
                                                  'allow_followup_question': allow_followup,
                                                  'pipeline_version': PIPELINE_VERSION,
                                                  'analysis_queued': False})
-        # A failed safety policy rolls back the reservation; no paid call occurred.
-        try:
-            signal = get_configured_callable('MINDCARE_SAFETY_DETECTOR')(content)
-            if signal is not None and not isinstance(signal, dict):
-                signal = {'severity': signal.severity, 'reason': signal.reason}
-            if signal is not None and (signal.get('severity') not in {'urgent', 'needs_review'} or
-                                       not isinstance(signal.get('reason'), str) or not signal['reason'].strip()):
-                raise ValueError('Invalid safety signal.')
-        except Exception:
-            fail(503, 'SAFETY_DETECTOR_UNAVAILABLE', 'Chưa thể xử lý tin nhắn an toàn lúc này.')
-        if signal:
-            SafetyAlert.objects.create(user=user, trigger_message=message, trigger_type='chat_signal',
-                                       severity=signal['severity'], reason=encrypt(signal['reason'][:1000]),
-                                       status='pending_review')
+        use_hybrid_safety = (
+            getattr(settings, 'SAFETY_ENGINE_ENABLED', True)
+            and getattr(settings, 'MINDCARE_SAFETY_DETECTOR', '') == 'mindcare.services.chat_safety.detect_safety'
+        )
+        rule_assessment = None
+        if use_hybrid_safety:
+            from mindcare.safety_engine.orchestrator import evaluate_chat_turn_safety_precheck
+            from mindcare.safety_engine.templates import build_safety_guidance_payload, select_crisis_template
+            rule_assessment, pre_decision, pre_outcome = evaluate_chat_turn_safety_precheck(
+                user=user, session=session, message=message, content=content
+            )
+            if pre_decision is not None and pre_outcome is not None:
+                signal = {
+                    'severity': 'urgent',
+                    'reason': 'Tin nhắn có tín hiệu nguy hiểm tức thời.',
+                    'reply_override': select_crisis_template(pre_decision.risk_type),
+                    'safety_guidance': build_safety_guidance_payload(
+                        route=pre_decision.final_route,
+                        uncertain_subaction=pre_decision.uncertain_subaction,
+                        risk_type=pre_decision.risk_type,
+                        assessment_status='VALID',
+                        case_id=pre_outcome['case_id'],
+                        case_status=pre_outcome['case_status'],
+                        moderator_notified=pre_outcome['moderator_notified'],
+                        trusted_contact_alert_status=pre_outcome['trusted_contact_alert_status'],
+                        trusted_contact_email_alert_status=pre_outcome['trusted_contact_email_alert_status'],
+                        clarification_pending=pre_decision.clarification_pending,
+                    ),
+                }
+            else:
+                signal = None
+        else:
+            # A failed safety policy rolls back the reservation; no paid call occurred.
+            try:
+                signal = get_configured_callable('MINDCARE_SAFETY_DETECTOR')(content)
+                if signal is not None and not isinstance(signal, dict):
+                    signal = {'severity': signal.severity, 'reason': signal.reason}
+                if signal is not None and (signal.get('severity') not in {'urgent', 'needs_review'} or
+                                           not isinstance(signal.get('reason'), str) or not signal['reason'].strip()):
+                    raise ValueError('Invalid safety signal.')
+            except Exception:
+                fail(503, 'SAFETY_DETECTOR_UNAVAILABLE', 'Chưa thể xử lý tin nhắn an toàn lúc này.')
+            if signal:
+                SafetyAlert.objects.create(user=user, trigger_message=message, trigger_type='chat_signal',
+                                           severity=signal['severity'], reason=encrypt(signal['reason'][:1000]),
+                                           status='pending_review')
         proposal = checkin_proposal(content, user)
         if proposal:
             message.metadata.update(extracted_checkin_proposal=proposal, proposal_status='pending')
             message.save(update_fields=['metadata'])
         session.save(update_fields=['updated_at'])
-        return session, message, signal, None
+        return session, message, signal, None, rule_assessment
 
 
 def _enqueue_analysis(message):
@@ -342,7 +415,7 @@ def _enqueue_analysis(message):
 
 def send_message(user, session_id, content, client_id, allow_followup):
     try:
-        session, message, signal, existing = _reserve(user, session_id, content, client_id, allow_followup)
+        session, message, signal, existing, rule_assessment = _reserve(user, session_id, content, client_id, allow_followup)
     except OperationalError as exc:
         # SQLite has no row-level SELECT FOR UPDATE. A concurrent writer must
         # never proceed to inference without committing its reservation.
@@ -351,37 +424,163 @@ def send_message(user, session_id, content, client_id, allow_followup):
         raise
     if existing is not None:
         return existing
-    metadata = {'stage': None, 'strategy': None, 'status': 'safety_override' if signal else 'degraded',
-                'pipeline_version': PIPELINE_VERSION, 'prompt_version': PROMPT_VERSION,
-                'model_ref': settings.MINDCARE_ESCONV_MODEL_REF, 'source_refs': [],
-                'safety_status': 'pending_review' if signal else 'degraded',
-                'fallback_reason': 'SAFETY_POLICY' if signal else 'MODEL_UNAVAILABLE'}
-    reply = SAFETY_RESPONSE if signal else FALLBACK_RESPONSE
+    prompt_ver = active_prompt_version()
+    model_ver = active_model_version()
+    diag = default_diagnostics(model_version=model_ver, prompt_version=prompt_ver)
+    metadata = {
+        'stage': None,
+        'strategy': None,
+        'status': 'safety_override' if signal else 'degraded',
+        'pipeline_version': PIPELINE_VERSION,
+        'prompt_version': prompt_ver,
+        'model_ref': settings.MINDCARE_ESCONV_MODEL_REF,
+        'source_refs': [],
+        'safety_status': 'pending_review' if signal else 'degraded',
+        'fallback_reason': 'SAFETY_POLICY' if signal else 'MODEL_UNAVAILABLE',
+        **diag,
+    }
+    if signal and signal.get('safety_guidance'):
+        metadata['safety_guidance'] = signal['safety_guidance']
+    reply = (signal.get('reply_override') or SAFETY_RESPONSE) if signal else FALLBACK_RESPONSE
     if not signal:
+        infer_started = None
         try:
             session.refresh_from_db()
             followup = session.state_json.get('followup_enabled', True) and allow_followup
-            payload, refs, facts = build_context(session, content, followup)
+            payload, refs, facts = build_context(session, content, followup, prompt_version=prompt_ver)
             if not sources_valid(user, refs):
                 raise PermissionError('Context consent or source changed.')
-            generated = get_configured_callable('MINDCARE_CHAT_RESPONDER')(payload)
-            generated = parse_result(generated, settings.MINDCARE_CHAT_MAX_OUTPUT_CHARS)
-            if (is_brief_confirmation(content) and
-                    repeats_previous_reply(generated['response'], payload['messages'])):
-                raise RepeatedChatOutput('Repeated response after confirmation.')
-            session.refresh_from_db()
-            followup = session.state_json.get('followup_enabled', True) and allow_followup
-            if not sources_valid(user, refs):
-                raise PermissionError('Context consent or source changed.')
-            if (not followup and (generated['strategy'] == 'questions' or asks_question(generated['response'])) or
-                    get_configured_callable('MINDCARE_CHAT_OUTPUT_GUARD')(generated['response']) is not True):
-                raise InvalidChatOutput('Output did not pass the local guard.')
-            if not trend_claim_is_grounded(generated['response'], facts):
-                raise InvalidChatOutput('Personal trend lacks sufficient evidence.')
-            reply = generated['response']
-            metadata.update(stage=generated['stage'], strategy=generated['strategy'], status='ok',
-                            safety_status='checked', source_refs=refs, fallback_reason=None)
+            responder_callable = get_configured_callable('MINDCARE_CHAT_RESPONDER')
+
+            if rule_assessment is not None:
+                from mindcare.safety_engine.orchestrator import (
+                    orchestrate_chat_semantic_and_generation,
+                    validate_candidate_response_safety,
+                )
+                orch = orchestrate_chat_semantic_and_generation(
+                    user=user,
+                    session=session,
+                    message=message,
+                    content=content,
+                    rule_assessment=rule_assessment,
+                    esconv_payload=payload,
+                    esconv_callable=responder_callable,
+                    followup_allowed=followup,
+                )
+                if orch.get('safety_guidance'):
+                    metadata['safety_guidance'] = orch['safety_guidance']
+                if orch['override_reply'] is not None:
+                    reply = orch['override_reply']
+                    metadata.update(
+                        stage=None,
+                        strategy=None,
+                        status='safety_override',
+                        safety_status='pending_review',
+                        source_refs=[],
+                        fallback_reason='SAFETY_POLICY',
+                    )
+                else:
+                    if orch['emotional_error'] is not None:
+                        infer_started = time.perf_counter()
+                        raise orch['emotional_error']
+                    raw_generated = orch['raw_emotional_output']
+                    measured_ms = orch['emotional_infer_ms'] or 0.0
+                    generated, parse_meta = parse_model_output(
+                        raw_generated,
+                        settings.MINDCARE_CHAT_MAX_OUTPUT_CHARS,
+                    )
+                    metadata.update(parse_meta)
+                    if metadata.get('inference_latency_ms') is None:
+                        metadata['inference_latency_ms'] = measured_ms
+                    if not metadata.get('model_version'):
+                        metadata['model_version'] = model_ver
+                    metadata['prompt_version'] = prompt_ver
+                    if (is_brief_confirmation(content) and
+                            repeats_previous_reply(generated['response'], payload['messages'])):
+                        raise RepeatedChatOutput('Repeated response after confirmation.')
+                    session.refresh_from_db()
+                    followup = session.state_json.get('followup_enabled', True) and allow_followup
+                    if not sources_valid(user, refs):
+                        raise PermissionError('Context consent or source changed.')
+                    if (not followup and (generated['strategy'] == 'questions' or asks_question(generated['response'])) or
+                            get_configured_callable('MINDCARE_CHAT_OUTPUT_GUARD')(generated['response']) is not True):
+                        raise InvalidChatOutput('Output did not pass the local guard.')
+                    out_ok, out_fallback, out_res = validate_candidate_response_safety(
+                        user_message=content,
+                        candidate_response=generated['response'],
+                        decision=orch['decision'],
+                        followup_allowed=followup,
+                    )
+                    if not out_ok:
+                        if orch['decision'].final_route in {'URGENT', 'UNCERTAIN'}:
+                            reply = out_fallback or SAFETY_RESPONSE
+                            metadata.update(
+                                stage=None,
+                                strategy=None,
+                                status='safety_override',
+                                safety_status='output_rewritten',
+                                source_refs=[],
+                                fallback_reason='OUTPUT_SAFETY_OVERRIDE',
+                            )
+                        else:
+                            raise InvalidChatOutput(f'Output blocked by safety engine: {out_res.violations}')
+                    else:
+                        if not trend_claim_is_grounded(generated['response'], facts):
+                            raise InvalidChatOutput('Personal trend lacks sufficient evidence.')
+                        reply = generated['response']
+                        metadata.update(
+                            stage=generated['stage'],
+                            strategy=generated['strategy'],
+                            status='ok',
+                            safety_status='checked',
+                            source_refs=refs,
+                            fallback_reason=None,
+                        )
+            else:
+                infer_started = time.perf_counter()
+                raw_generated = responder_callable(payload)
+                measured_ms = round((time.perf_counter() - infer_started) * 1000.0, 2)
+                generated, parse_meta = parse_model_output(
+                    raw_generated,
+                    settings.MINDCARE_CHAT_MAX_OUTPUT_CHARS,
+                )
+                metadata.update(parse_meta)
+                if metadata.get('inference_latency_ms') is None:
+                    metadata['inference_latency_ms'] = measured_ms
+                if not metadata.get('model_version'):
+                    metadata['model_version'] = model_ver
+                metadata['prompt_version'] = prompt_ver
+                if (is_brief_confirmation(content) and
+                        repeats_previous_reply(generated['response'], payload['messages'])):
+                    raise RepeatedChatOutput('Repeated response after confirmation.')
+                session.refresh_from_db()
+                followup = session.state_json.get('followup_enabled', True) and allow_followup
+                if not sources_valid(user, refs):
+                    raise PermissionError('Context consent or source changed.')
+                # Repaired or raw JSON must never bypass follow-up policy or Output Guard.
+                if (not followup and (generated['strategy'] == 'questions' or asks_question(generated['response'])) or
+                        get_configured_callable('MINDCARE_CHAT_OUTPUT_GUARD')(generated['response']) is not True):
+                    raise InvalidChatOutput('Output did not pass the local guard.')
+                if not trend_claim_is_grounded(generated['response'], facts):
+                    raise InvalidChatOutput('Personal trend lacks sufficient evidence.')
+                reply = generated['response']
+                metadata.update(
+                    stage=generated['stage'],
+                    strategy=generated['strategy'],
+                    status='ok',
+                    safety_status='checked',
+                    source_refs=refs,
+                    fallback_reason=None,
+                )
         except Exception as exc:
+            if infer_started is not None and metadata.get('inference_latency_ms') is None:
+                metadata['inference_latency_ms'] = round((time.perf_counter() - infer_started) * 1000.0, 2)
+            exc_diag = getattr(exc, 'diagnostics', None)
+            if exc_diag:
+                metadata.update(sanitize_diagnostics(exc_diag))
+            if not metadata.get('model_version'):
+                metadata['model_version'] = model_ver
+            metadata['prompt_version'] = prompt_ver
             provider_code = getattr(exc, 'code', None)
             if isinstance(exc, RepeatedChatOutput):
                 reply = REPETITION_RESPONSE

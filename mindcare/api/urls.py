@@ -1,9 +1,10 @@
 from django.urls import path
 
-from mindcare.api import account, chat, community, insights, operations, records, safety, input_reviews
+from mindcare.api import account, chat, community, insights, operations, records, risk_safety, safety, input_reviews
 
 
 urlpatterns = [
+    path('community/inbox', community.inbox),
     path('community/posts', community.posts),
     path('community/posts/<uuid:post_id>', community.post_detail),
     path('community/posts/<uuid:post_id>/replies', community.replies),
@@ -70,4 +71,19 @@ urlpatterns = [
     path('admin/alerts', operations.alerts),
     path('admin/alerts/<uuid:alert_id>/assign', operations.alert_assign),
     path('admin/rag-index/status', operations.rag_status),
+    path('safety/trusted-contacts', risk_safety.safety_trusted_contacts),
+    path('safety/trusted-contacts/<uuid:contact_id>', risk_safety.safety_trusted_contact_detail),
+    path('safety/trusted-contacts/<uuid:contact_id>/verify', risk_safety.safety_trusted_contact_verify),
+    path('safety/trusted-contacts/<uuid:contact_id>/report-unsafe', risk_safety.safety_trusted_contact_report_unsafe),
+    path('safety/consent', risk_safety.safety_consent),
+    path('safety/notifications', risk_safety.safety_notifications),
+    path('admin/risk-cases', risk_safety.admin_risk_cases),
+    path('admin/risk-cases/metrics', risk_safety.admin_risk_case_metrics),
+    path('admin/risk-cases/<uuid:case_id>', risk_safety.admin_risk_case_detail),
+    path('admin/risk-cases/<uuid:case_id>/acknowledge', risk_safety.admin_risk_case_acknowledge),
+    path('admin/risk-cases/<uuid:case_id>/assign', risk_safety.admin_risk_case_assign),
+    path('admin/risk-cases/<uuid:case_id>/update', risk_safety.admin_risk_case_update),
+    path('admin/risk-cases/<uuid:case_id>/resolve', risk_safety.admin_risk_case_resolve),
+    path('admin/risk-cases/<uuid:case_id>/reopen', risk_safety.admin_risk_case_reopen),
+    path('webhooks/sms/delivery', risk_safety.sms_delivery_webhook),
 ]

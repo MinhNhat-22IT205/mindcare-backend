@@ -80,14 +80,16 @@ def checkins(request):
             review = LightAnalysisService.analyze_input(item)
     except IntegrityError:
         fail(409, 'DUPLICATE_CHECKIN')
-    return respond(request, {**checkin_data(item), 'light_analysis_queued': False, 'light_analysis': review}, 201)
+    from mindcare.safety_engine.orchestrator import assess_checkin_safety
+    safety_eval = assess_checkin_safety(item)
+    payload = {**checkin_data(item), 'light_analysis_queued': False, 'light_analysis': review}
+    if safety_eval.get('safety_guidance') is not None:
+        payload['safety_assessment'] = safety_eval
+    return respond(request, payload, 201)
 
 
 @api({'GET', 'PATCH'}, {'user'})
-@transaction.atomic
 def checkin_detail(request, checkin_id):
-    if request.method != 'GET':
-        User.objects.select_for_update().get(id=request.api_user.id)
     item = owned(CheckIn, request.api_user, checkin_id)
     if request.method == 'GET':
         return respond(request, checkin_data(item))
@@ -103,10 +105,18 @@ def checkin_detail(request, checkin_id):
         return respond(request, {**checkin_data(item), 'affected_reports_marked_outdated': 0, 'light_analysis': review})
     with transaction.atomic():
         User.objects.select_for_update().get(id=request.api_user.id)
+        item = owned(CheckIn, request.api_user, checkin_id)
+        for key, value in fields.items():
+            setattr(item, key, value)
         item.save(update_fields=[*fields, 'updated_at'])
         count = invalidate_sources('check_in', [item.id])
         review = LightAnalysisService.analyze_input(item)
-    return respond(request, {**checkin_data(item), 'affected_reports_marked_outdated': count, 'light_analysis': review})
+    from mindcare.safety_engine.orchestrator import assess_checkin_safety
+    safety_eval = assess_checkin_safety(item)
+    payload = {**checkin_data(item), 'affected_reports_marked_outdated': count, 'light_analysis': review}
+    if safety_eval.get('safety_guidance') is not None:
+        payload['safety_assessment'] = safety_eval
+    return respond(request, payload)
 
 
 def journal_day(user, experienced_at):
@@ -172,20 +182,25 @@ def journals(request):
         item = JournalEntry.objects.create(user=user, content=encrypt(content), experienced_at=experienced_at,
                                            **metadata)
         review = LightAnalysisService.analyze_input(item)
-    return respond(request, {**journal_data(item), 'light_analysis_queued': False, 'light_analysis': review}, 201)
+    from mindcare.safety_engine.orchestrator import assess_journal_entry_safety
+    safety_eval = assess_journal_entry_safety(item)
+    return respond(request, {
+        **journal_data(item),
+        'light_analysis_queued': False,
+        'light_analysis': review,
+        'safety_assessment': safety_eval,
+    }, 201)
 
 
 @api({'GET', 'PATCH', 'DELETE'}, {'user'})
-@transaction.atomic
 def journal_detail(request, journal_id):
-    if request.method != 'GET':
-        User.objects.select_for_update().get(id=request.api_user.id)
     item = owned(JournalEntry, request.api_user, journal_id)
     if request.method == 'GET':
         return respond(request, journal_data(item))
     if request.method == 'DELETE':
         with transaction.atomic():
             User.objects.select_for_update().get(id=request.api_user.id)
+            item = owned(JournalEntry, request.api_user, journal_id)
             invalidate_sources('journal', [item.id])
             AnalysisRun.objects.filter(user=request.api_user, analysis_type='light',
                 data_quality__input_review__source_type='journal',
@@ -223,15 +238,29 @@ def journal_detail(request, journal_id):
     for field, value in fields.items():
         setattr(item, field, value)
     if not changed and (review := current_review(item)):
-        # No-op edits keep an answered/skipped question closed.
+        # No-op edits keep an answered/skipped question closed and avoid duplicate safety inference.
         item.refresh_from_db()
-        return respond(request, {**journal_data(item), 'affected_reports_marked_outdated': 0, 'light_analysis': review})
+        from mindcare.safety_engine.orchestrator import assess_journal_entry_safety
+        safety_eval = assess_journal_entry_safety(item)
+        return respond(request, {
+            **journal_data(item),
+            'affected_reports_marked_outdated': 0,
+            'light_analysis': review,
+            'safety_assessment': safety_eval,
+        })
     with transaction.atomic():
         User.objects.select_for_update().get(id=request.api_user.id)
         item.save(update_fields=list(set(data) | set(fields) | {'updated_at'}))
         count = invalidate_sources('journal', [item.id])
         review = LightAnalysisService.analyze_input(item)
-    return respond(request, {**journal_data(item), 'affected_reports_marked_outdated': count, 'light_analysis': review})
+    from mindcare.safety_engine.orchestrator import assess_journal_entry_safety
+    safety_eval = assess_journal_entry_safety(item)
+    return respond(request, {
+        **journal_data(item),
+        'affected_reports_marked_outdated': count,
+        'light_analysis': review,
+        'safety_assessment': safety_eval,
+    })
 
 
 @api({'GET'}, {'user'})

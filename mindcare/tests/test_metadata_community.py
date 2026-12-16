@@ -12,7 +12,8 @@ from django.utils import timezone
 
 from mindcare.api.common import decrypt, encrypt, token_for
 from mindcare.models import (CheckIn, JournalEntry, User, UserConsent, CommunityPost,
-                             CommunityReply, CommunityReport, AnalysisRun, AnalysisSource)
+                             CommunityReply, CommunityReport, CommunityPreferences,
+                             AnalysisRun, AnalysisSource)
 from mindcare.services.chat import context_entries, sources_valid
 from mindcare.services.light_analysis import LightAnalysisService
 from mindcare.api.insights import report_consent_valid
@@ -181,6 +182,89 @@ class MetadataCommunityTests(TestCase):
         self.assertEqual(self.call('delete', reply_path, user=self.other).status_code, 204)
         self.assertEqual(self.call('get', path).json()['data']['total'], 0)
 
+    def test_inbox_requires_auth_and_only_returns_received_published_replies(self):
+        self.assertEqual(self.client.get('/api/v1/community/inbox').status_code, 401)
+        self.assertEqual(self.call('get', '/community/inbox', user=self.staff).status_code, 403)
+        mine = self.post()
+        theirs = self.post(self.other)
+        received = CommunityReply.objects.create(
+            post_id=mine['id'], user=self.other, alias='Other alias', content='Received reply')
+        CommunityReply.objects.create(
+            post_id=mine['id'], user=self.user, alias='My alias', content='Self reply')
+        CommunityReply.objects.create(
+            post_id=mine['id'], user=self.other, alias='Other alias', content='Hidden reply', status='hidden')
+        sent = CommunityReply.objects.create(
+            post_id=theirs['id'], user=self.user, alias='My alias', content='Sent reply')
+        response = self.call('get', '/community/inbox')
+        self.assertEqual(response.status_code, 200)
+        data = response.json()['data']
+        self.assertEqual(data['total'], 1)
+        self.assertEqual(data['items'][0]['id'], str(received.id))
+        self.assertEqual(data['items'][0]['post_id'], mine['id'])
+        self.assertFalse(data['items'][0]['is_own'])
+        self.assertEqual(data['items'][0]['post']['reply_count'], 2)
+        self.assertTrue(data['items'][0]['post']['is_own'])
+        other_inbox = self.call('get', '/community/inbox', user=self.other).json()['data']
+        self.assertEqual([item['id'] for item in other_inbox['items']], [str(sent.id)])
+        serialized = json.dumps(data)
+        for private_value in (self.user.email, self.other.email, self.user.display_name,
+                              self.other.display_name, str(self.user.id), str(self.other.id)):
+            self.assertNotIn(private_value, serialized)
+
+    def test_inbox_preserves_author_visibility_of_hidden_parent_and_full_post_data(self):
+        post = self.post(title='Original title', replies_allowed=False, content_warning='Read gently')
+        CommunityPost.objects.filter(pk=post['id']).update(status='hidden')
+        reply = CommunityReply.objects.create(
+            post_id=post['id'], user=self.other, alias='Other alias', content='Earlier reply')
+        inbox = self.call('get', '/community/inbox').json()['data']
+        self.assertEqual(inbox['total'], 1)
+        self.assertEqual(inbox['items'][0]['id'], str(reply.id))
+        expected_post = self.call('get', f"/community/posts/{post['id']}").json()['data']
+        self.assertEqual(inbox['items'][0]['post'], expected_post)
+        self.assertEqual(inbox['items'][0]['post']['status'], 'hidden')
+        self.assertEqual(self.call('get', '/community/inbox', user=self.other).json()['data']['total'], 0)
+
+    def test_inbox_paginates_newest_first_and_validates_pagination(self):
+        post = self.post()
+        replies = [CommunityReply.objects.create(
+            post_id=post['id'], user=self.other, alias='Other alias', content=f'Reply {index}')
+            for index in range(5)]
+        now = timezone.now()
+        for index, reply in enumerate(replies):
+            CommunityReply.objects.filter(pk=reply.pk).update(created_at=now + timedelta(seconds=index))
+        first = self.call('get', '/community/inbox?limit=2').json()['data']
+        second = self.call('get', '/community/inbox?page=2&limit=2').json()['data']
+        third = self.call('get', '/community/inbox?page=3&limit=2').json()['data']
+        self.assertEqual((first['page'], first['limit'], first['total']), (1, 2, 5))
+        self.assertEqual([item['id'] for item in first['items'] + second['items'] + third['items']],
+                         [str(reply.id) for reply in reversed(replies)])
+        self.assertEqual(self.call('get', '/community/inbox?page=4&limit=2').json()['data']['items'], [])
+        for query in ('page=0', 'page=bad', 'limit=0', 'limit=101'):
+            self.assertEqual(self.call('get', '/community/inbox?' + query).status_code, 422)
+
+    def test_inbox_query_count_does_not_grow_with_page_size_or_parent_count(self):
+        posts = CommunityPost.objects.bulk_create([
+            CommunityPost(user=self.user, alias='My alias', content=f'Post {index}', topic='Cuộc sống')
+            for index in range(25)])
+        CommunityReply.objects.bulk_create([
+            CommunityReply(post=post, user=self.other, alias='Other alias', content='Received reply')
+            for post in posts])
+        for limit in (1, 20):
+            with self.assertNumQueries(3):
+                response = self.call('get', f'/community/inbox?limit={limit}')
+            self.assertEqual(response.status_code, 200)
+            data = response.json()['data']
+            self.assertEqual((len(data['items']), data['total']), (limit, 25))
+            self.assertTrue(all(item['post']['reply_count'] == 1 for item in data['items']))
+
+    def test_reading_community_preferences_returns_defaults_without_creating_row(self):
+        with self.assertNumQueries(2):
+            response = self.call('get', '/community/preferences')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['data']['blocked_topics'], [])
+        self.assertIn('Cuộc sống', response.json()['data']['available_topics'])
+        self.assertFalse(CommunityPreferences.objects.filter(user=self.user).exists())
+
     def test_preferences_and_personal_hide_persist_without_hiding_for_other_users(self):
         row = self.post()
         path = f"/community/posts/{row['id']}/hide"
@@ -275,7 +359,7 @@ class MetadataCommunityTests(TestCase):
     def test_deep_analysis_discards_result_when_record_permission_changes_during_inference(self):
         from mindcare.services.deep_analysis import DeepAnalysisService
         UserConsent.objects.create(user=self.user, scope='ai_journal', action='grant', policy_version='v1')
-        journal = JournalEntry.objects.create(user=self.user, content=encrypt('Ban đầu cho phép'), experienced_at=timezone.now(), allow_ai_ref=True)
+        journal = JournalEntry.objects.create(user=self.user, content=encrypt('Ban đầu cho phép'), experienced_at=timezone.now() - timedelta(seconds=1), allow_ai_ref=True)
         def analyzer(context):
             JournalEntry.objects.filter(id=journal.id).update(allow_ai_ref=False)
             return {'emotion_summary': {}, 'concern_level': 'low', 'summary': 'Bỏ kết quả', 'recommendations': []}
