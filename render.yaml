@@ -1,7 +1,9 @@
 # MindCare on a single Render Free web service (Singapore).
 # Render Free offers no separate worker/cron service, so scripts/render_start.sh
-# runs the AI report worker (process_analysis_jobs) alongside Gunicorn in this
-# one service. Both sleep and wake together and share 0.1 CPU / 512 MB.
+# runs the AI report worker (process_analysis_jobs) and the alert-outbox
+# worker (process_alert_outbox) alongside Gunicorn in this one service. All
+# sleep and wake together and share 0.1 CPU / 512 MB. Alert/SMS delivery
+# defaults to SANDBOX, so no Twilio/SMTP credentials are needed to deploy.
 # Keep $0 by not adding a payment method; exceeding free quotas then
 # suspends/stops builds instead of billing. Secrets are sync:false so Render
 # prompts for them in the dashboard and they never live in Git.
@@ -16,10 +18,12 @@ services:
     healthCheckPath: /healthz
     # collectstatic needs no DB/secret; DEBUG=true only for this build step.
     buildCommand: pip install -r requirements.txt && DJANGO_DEBUG=true python manage.py collectstatic --noinput
-    # Worker in the background, Gunicorn (1 worker x 4 threads, 360s timeout
-    # for the synchronous Modal chat call) in the foreground. Migrations are
-    # a separate one-off step, never run on every boot/wake. Invoked through
-    # bash so it does not depend on the file's executable bit.
+    # Migrations first (Render Free has no shell/one-off job; no-op when the
+    # schema is current), workers in the background, Gunicorn (1 worker x 4
+    # threads, 360s timeout for the synchronous Modal chat call) in the
+    # foreground. Invoked through bash so it does not depend on the file's
+    # executable bit. NOTE: the live service was created manually, so its
+    # dashboard Start Command must be set to this same command by hand.
     startCommand: bash scripts/render_start.sh
     envVars:
       - key: PYTHON_VERSION
@@ -40,4 +44,8 @@ services:
       - key: OPENROUTER_API_KEY
         sync: false
       - key: DJANGO_CORS_ALLOWED_ORIGINS
+        sync: false
+      # Optional: Qwen chat endpoint. If AI_MODEL_URL is still set to the old
+      # Llama URL it overrides the Qwen default unless this is set.
+      - key: AI_MODEL_URL_QWEN
         sync: false

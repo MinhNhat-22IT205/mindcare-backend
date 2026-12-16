@@ -21,6 +21,7 @@ import jwt
 from mindcare.models import AnalysisRun, AnalysisSource, User, UserConsent
 
 
+ACCESS_TOKEN_TTL_SECONDS = 24 * 60 * 60
 logger = logging.getLogger(__name__)
 
 
@@ -189,9 +190,10 @@ def page(request, queryset, serialize, default_limit=20):
             'page': number, 'limit': limit, 'total': total}
 
 
-def owned(model, user, key, **filters):
+def owned(model, user, key, *, for_update=False, **filters):
     try:
-        return model.objects.get(id=parse_uuid(key), user=user, **filters)
+        queryset = model.objects.select_for_update() if for_update else model.objects.all()
+        return queryset.get(id=parse_uuid(key), user=user, **filters)
     except model.DoesNotExist:
         fail(404, 'NOT_FOUND')
 
@@ -211,7 +213,7 @@ def invalidate_sources(source_field, ids):
 
 
 def consent(user, scope):
-    current = UserConsent.objects.filter(user=user, scope=scope).order_by('-recorded_at', '-id').first()
+    current = UserConsent.objects.filter(user=user, scope=scope).order_by(*UserConsent.EFFECTIVE_ORDER).first()
     return bool(current and current.action == 'grant' and
                 (current.expires_at is None or current.expires_at > timezone.now()))
 
@@ -236,7 +238,7 @@ def rate_limit(request, bucket, max_calls, seconds, identity=''):
 
 def token_for(user):
     issued = int(time.time())
-    payload = {'sub': str(user.id), 'role': user.role, 'iat': issued, 'exp': issued + 1800,
+    payload = {'sub': str(user.id), 'role': user.role, 'iat': issued, 'exp': issued + ACCESS_TOKEN_TTL_SECONDS,
                'jti': str(uuid.uuid4()), 'pwd': hashlib.sha256(user.password_hash.encode()).hexdigest()[:16]}
     return jwt.encode(payload, settings.SECRET_KEY, algorithm='HS256')
 
@@ -249,7 +251,7 @@ def authenticate(request):
         claims = jwt.decode(authorization[7:], settings.SECRET_KEY, algorithms=['HS256'],
                             options={'require': ['sub', 'iat', 'exp', 'jti', 'pwd']})
         now = int(time.time())
-        if claims['exp'] - claims['iat'] > 1800 or claims['iat'] > now:
+        if claims['exp'] - claims['iat'] > ACCESS_TOKEN_TTL_SECONDS or claims['iat'] > now:
             raise ValueError
         user = User.objects.get(pk=uuid.UUID(claims['sub']))
         if claims.get('pwd') != hashlib.sha256(user.password_hash.encode()).hexdigest()[:16]:

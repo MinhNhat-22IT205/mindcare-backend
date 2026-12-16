@@ -2,7 +2,8 @@
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
-from mindcare.chat_contract import PROMPT_VERSION, format_messages, parse_result
+from mindcare.chat_contract import format_messages, parse_result
+from mindcare.services.chat import active_prompt_version
 from mindcare.services.configuration import get_configured_callable
 
 
@@ -11,8 +12,11 @@ class Command(BaseCommand):
     requires_system_checks = []
 
     def handle(self, *args, **options):
-        payload = {'messages': format_messages('Mình hơi căng thẳng vì bài tập.', True),
-                   'prompt_version': PROMPT_VERSION}
+        version = active_prompt_version()
+        payload = {
+            'messages': format_messages('Mình hơi căng thẳng vì bài tập.', True, prompt_version=version),
+            'prompt_version': version,
+        }
         try:
             reply = get_configured_callable('MINDCARE_CHAT_RESPONDER')(payload)
             result = parse_result(reply, settings.MINDCARE_CHAT_MAX_OUTPUT_CHARS)

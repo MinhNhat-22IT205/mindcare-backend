@@ -1,30 +1,53 @@
 #!/usr/bin/env bash
 # Render Free has no separate worker/cron service, so the single web service
-# runs both processes: the AI report worker in the background and Gunicorn in
-# the foreground. They sleep and wake together; a report queued while the
-# service is awake is picked up within one poll interval, and a job left
-# queued from an earlier run is picked up on the next boot.
+# runs three processes: the AI report worker and the alert-outbox worker in
+# the background, Gunicorn in the foreground. They sleep and wake together;
+# work queued while the service is awake is picked up within one poll
+# interval, and anything left queued is picked up on the next boot.
 #
-# The worker is supervised with capped backoff rather than left dead or
+# Migrations run first, before any process serves traffic: Render Free has
+# no shell or one-off job, and booting new code against an unmigrated schema
+# would fail requests silently. `migrate` is a no-op when the schema is
+# current, so the cost is a few seconds of cold start. A bounded retry covers
+# Neon waking up; if the database is still unreachable the service exits
+# loudly instead of serving on a stale schema.
+#
+# Each worker is supervised with capped backoff rather than left dead or
 # restarted in a tight loop: a transient database error should not silently
-# disable reports until the next deploy, while a persistent configuration
-# error (for example a missing OPENROUTER_API_KEY) stays visible in the logs
-# at most once a minute and never takes the web process down with it.
-# No migrations run here and nothing pings the service to keep it awake.
+# disable reports or alerts until the next deploy, while a persistent
+# configuration error (for example a missing OPENROUTER_API_KEY) stays
+# visible in the logs at most once a minute and never takes the web process
+# down with it. Nothing pings the service to keep it awake.
 set -u
 
 cd "$(dirname "$0")/.." || exit 1
 
-worker_pid=""
+attempt=1
+until python manage.py migrate --noinput; do
+    if [ "$attempt" -ge 4 ]; then
+        echo "migrate failed after $attempt attempts; not starting on an unmigrated schema" >&2
+        exit 1
+    fi
+    delay=$(( attempt * 5 ))
+    echo "migrate attempt $attempt failed; retrying in ${delay}s" >&2
+    attempt=$(( attempt + 1 ))
+    sleep "$delay"
+done
+
+report_pid=""
+outbox_pid=""
 web_pid=""
 
+# run_worker <log label> <management command> [args...]
 run_worker() {
+    label="$1"
+    shift
     child=""
     trap 'if [ -n "$child" ]; then kill -TERM "$child" 2>/dev/null; fi; exit 0' TERM INT
     backoff=5
     while true; do
         started_at=$(date +%s)
-        python -u manage.py process_analysis_jobs --poll-interval 5 &
+        python -u manage.py "$@" &
         child=$!
         wait "$child"
         status=$?
@@ -33,7 +56,7 @@ run_worker() {
         if [ $(( $(date +%s) - started_at )) -ge 120 ]; then
             backoff=5
         fi
-        echo "AI report worker exited status=$status; restarting in ${backoff}s" >&2
+        echo "$label exited status=$status; restarting in ${backoff}s" >&2
         sleep "$backoff" &
         child=$!
         wait "$child"
@@ -47,26 +70,27 @@ run_worker() {
 
 shutdown() {
     trap - TERM INT
-    if [ -n "$web_pid" ]; then
-        kill -TERM "$web_pid" 2>/dev/null
-    fi
-    if [ -n "$worker_pid" ]; then
-        kill -TERM "$worker_pid" 2>/dev/null
-    fi
-    if [ -n "$web_pid" ]; then
-        wait "$web_pid" 2>/dev/null
-    fi
-    if [ -n "$worker_pid" ]; then
-        wait "$worker_pid" 2>/dev/null
-    fi
+    for pid in "$web_pid" "$report_pid" "$outbox_pid"; do
+        if [ -n "$pid" ]; then
+            kill -TERM "$pid" 2>/dev/null
+        fi
+    done
+    for pid in "$web_pid" "$report_pid" "$outbox_pid"; do
+        if [ -n "$pid" ]; then
+            wait "$pid" 2>/dev/null
+        fi
+    done
     exit 0
 }
 trap shutdown TERM INT
 
-# Start the worker first, in the background, so it can never delay Gunicorn
-# binding $PORT for Render's port detection.
-run_worker &
-worker_pid=$!
+# Start the workers first, in the background, so they can never delay
+# Gunicorn binding $PORT for Render's port detection. Poll intervals stay at
+# 5s or more to spare the free 0.1 CPU and Neon.
+run_worker "AI report worker" process_analysis_jobs --poll-interval 5 &
+report_pid=$!
+run_worker "Alert outbox worker" process_alert_outbox --poll-interval 5 &
+outbox_pid=$!
 
 # 1 Gunicorn worker: rate limiting uses the in-process cache. Timeout must
 # exceed the 300s synchronous Modal chat call.
@@ -79,7 +103,8 @@ web_pid=$!
 
 wait "$web_pid"
 status=$?
-# The web process is the service: if it exits, take the worker with it.
-kill -TERM "$worker_pid" 2>/dev/null
-wait "$worker_pid" 2>/dev/null
+# The web process is the service: if it exits, take the workers with it.
+kill -TERM "$report_pid" "$outbox_pid" 2>/dev/null
+wait "$report_pid" 2>/dev/null
+wait "$outbox_pid" 2>/dev/null
 exit "$status"

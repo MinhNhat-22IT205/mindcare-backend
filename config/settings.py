@@ -16,6 +16,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 from dotenv import load_dotenv
+from mindcare.chat_contract import PROMPT_VERSION_V2, PROMPT_VERSION_V3
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -112,8 +113,8 @@ WSGI_APPLICATION = 'config.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/5.1/ref/settings/#databases
 
-DATABASE_URL = os.getenv('DATABASE_URL')
-if DATABASE_URL:
+DATABASE_URL = os.getenv('DATABASE_URL', '').strip()
+if DATABASE_URL and DATABASE_URL.lower() not in {'sqlite', 'sqlite://'}:
     parsed_database_url = urlparse(DATABASE_URL)
     database_options = parse_qs(parsed_database_url.query)
     DATABASES = {
@@ -241,13 +242,54 @@ MINDCARE_CHAT_OUTPUT_GUARD = os.getenv(
 MINDCARE_ESCONV_SPACE_URL = os.getenv(
     'MINDCARE_ESCONV_SPACE_URL', 'https://vietcristal-mindcare-esconv.hf.space',
 )
-AI_MODEL_URL = os.getenv(
-    'AI_MODEL_URL',
+# Provider / model target switching:
+# - 'qwen35': opt into esconv-system-v4 only against the V4 staging endpoint.
+# - 'llama' : instant rollback to Llama-3.1-8B + LoRA endpoint + Prompt V2 ('esconv-system-v2')
+MINDCARE_AI_MODEL_TARGET = os.getenv('MINDCARE_AI_MODEL_TARGET', 'qwen35').strip().lower()
+if MINDCARE_AI_MODEL_TARGET not in {'qwen35', 'llama'}:
+    raise RuntimeError("MINDCARE_AI_MODEL_TARGET must be 'qwen35' or 'llama'.")
+
+AI_MODEL_URL_LLAMA = os.getenv(
+    'AI_MODEL_URL_LLAMA',
     'https://nhatminhledao2004--mindcare-esconv-mindcare-generate.us-east.modal.run',
-)
+).strip()
+AI_MODEL_URL_QWEN = os.getenv('AI_MODEL_URL_QWEN', '').strip()
+
+if MINDCARE_AI_MODEL_TARGET == 'llama':
+    AI_MODEL_URL = (
+        os.getenv('AI_MODEL_URL_LLAMA', '').strip()
+        or os.getenv('AI_MODEL_URL', '').strip()
+        or AI_MODEL_URL_LLAMA
+    )
+    MINDCARE_CHAT_PROMPT_VERSION = os.getenv('MINDCARE_CHAT_PROMPT_VERSION', PROMPT_VERSION_V2).strip()
+    MINDCARE_MODEL_VERSION = os.getenv(
+        'MINDCARE_MODEL_VERSION',
+        'meta-llama/Llama-3.1-8B-Instruct+esconv_sra',
+    ).strip()
+    MINDCARE_ESCONV_MODEL_REF = os.getenv(
+        'MINDCARE_ESCONV_MODEL_REF',
+        'modal:mindcare-esconv/MindCare.generate',
+    )
+else:
+    AI_MODEL_URL = (
+        AI_MODEL_URL_QWEN
+        or os.getenv(
+            'AI_MODEL_URL',
+            'https://nhatminhledao2004--mindcare-esconv-qwen35-staging-mindcare-generate.us-east.modal.run',
+        ).strip()
+    )
+    MINDCARE_CHAT_PROMPT_VERSION = os.getenv('MINDCARE_CHAT_PROMPT_VERSION', PROMPT_VERSION_V3).strip()
+    MINDCARE_MODEL_VERSION = os.getenv(
+        'MINDCARE_MODEL_VERSION',
+        'Qwen/Qwen3.5-9B@c20223623576',
+    ).strip()
+    MINDCARE_ESCONV_MODEL_REF = os.getenv(
+        'MINDCARE_ESCONV_MODEL_REF',
+        'modal:mindcare-esconv-qwen35-staging/MindCare.generate',
+    )
+
 MODAL_PROXY_KEY = os.getenv('MODAL_PROXY_KEY', '')
 MODAL_PROXY_SECRET = os.getenv('MODAL_PROXY_SECRET', '')
-MINDCARE_ESCONV_MODEL_REF = os.getenv('MINDCARE_ESCONV_MODEL_REF', 'modal:mindcare-esconv/MindCare.generate')
 MINDCARE_ESCONV_API_NAME = os.getenv('MINDCARE_ESCONV_API_NAME', 'generate_chat')
 MINDCARE_ESCONV_HF_TOKEN = os.getenv('MINDCARE_ESCONV_HF_TOKEN', '')
 MINDCARE_ESCONV_TIMEOUT_SECONDS = float(os.getenv('MINDCARE_ESCONV_TIMEOUT_SECONDS', '300'))
@@ -264,6 +306,90 @@ MINDCARE_ANALYSIS_ENQUEUE = os.getenv(
 )
 MINDCARE_PIPELINE_VERSION = os.getenv('MINDCARE_PIPELINE_VERSION', 'mindcare-v1')
 MINDCARE_ALERT_SENDER = os.getenv('MINDCARE_ALERT_SENDER', '')
+
+# Intelligent Risk Management & Emergency Alert System V1 Feature Flags & Config
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in {'1', 'true', 'yes', 'on'}
+
+
+EMAIL_BACKEND = os.getenv('EMAIL_BACKEND', 'django.core.mail.backends.smtp.EmailBackend').strip()
+EMAIL_HOST = os.getenv('EMAIL_HOST', 'localhost').strip()
+EMAIL_PORT = int(os.getenv('EMAIL_PORT', '25'))
+EMAIL_HOST_USER = os.getenv('EMAIL_HOST_USER', '')
+EMAIL_HOST_PASSWORD = os.getenv('EMAIL_HOST_PASSWORD', '')
+EMAIL_USE_TLS = _env_bool('EMAIL_USE_TLS', False)
+EMAIL_USE_SSL = _env_bool('EMAIL_USE_SSL', False)
+EMAIL_TIMEOUT = float(os.getenv('EMAIL_TIMEOUT', '10'))
+DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', 'webmaster@localhost').strip()
+
+
+SAFETY_ENGINE_ENABLED = _env_bool('SAFETY_ENGINE_ENABLED', True)
+SAFETY_SEMANTIC_ENABLED = _env_bool('SAFETY_SEMANTIC_ENABLED', True)
+SAFETY_PARALLEL_INFERENCE_ENABLED = _env_bool('SAFETY_PARALLEL_INFERENCE_ENABLED', False)
+
+JOURNAL_SAFETY_ENABLED = _env_bool('JOURNAL_SAFETY_ENABLED', True)
+CHECKIN_SAFETY_ENABLED = _env_bool('CHECKIN_SAFETY_ENABLED', False)
+CROSS_SOURCE_RISK_ENABLED = _env_bool('CROSS_SOURCE_RISK_ENABLED', False)
+
+OUTPUT_SAFETY_ENABLED = _env_bool('OUTPUT_SAFETY_ENABLED', True)
+RISK_CASE_ENABLED = _env_bool('RISK_CASE_ENABLED', True)
+ADMIN_NOTIFICATION_ENABLED = _env_bool('ADMIN_NOTIFICATION_ENABLED', True)
+ADMIN_EMAIL_NOTIFICATION_ENABLED = _env_bool('ADMIN_EMAIL_NOTIFICATION_ENABLED', False)
+
+TRUSTED_CONTACT_ENABLED = _env_bool('TRUSTED_CONTACT_ENABLED', True)
+TRUSTED_AUTO_ALERT_ENABLED = _env_bool('TRUSTED_AUTO_ALERT_ENABLED', True)
+TRUSTED_CONTACT_EMAIL_ALERT_ENABLED = _env_bool('TRUSTED_CONTACT_EMAIL_ALERT_ENABLED', False)
+TRUSTED_CONTACT_EMAIL_REPEAT_PER_EVENT = _env_bool('TRUSTED_CONTACT_EMAIL_REPEAT_PER_EVENT', False)
+
+ALERT_DELIVERY_MODE = os.getenv('ALERT_DELIVERY_MODE', 'SANDBOX').strip().upper()
+if ALERT_DELIVERY_MODE not in {'SANDBOX', 'TWILIO_TRIAL', 'LIVE'}:
+    raise RuntimeError("ALERT_DELIVERY_MODE must be SANDBOX, TWILIO_TRIAL, or LIVE.")
+SMS_PROVIDER = os.getenv('SMS_PROVIDER', 'SANDBOX').strip()
+LIVE_SMS_ENABLED = _env_bool('LIVE_SMS_ENABLED', False)
+if ALERT_DELIVERY_MODE == 'LIVE' and not LIVE_SMS_ENABLED:
+    raise RuntimeError('ALERT_DELIVERY_MODE=LIVE requires LIVE_SMS_ENABLED=true and full readiness approval.')
+
+# Dedicated Safety Model provider configuration ('contextual' for local/sandbox or 'modal' for remote Modal GPU/CPU)
+SAFETY_ANALYZER_BACKEND = os.getenv('SAFETY_ANALYZER_BACKEND', 'contextual').strip().lower()
+SAFETY_OUTPUT_ANALYZER_BACKEND = os.getenv('SAFETY_OUTPUT_ANALYZER_BACKEND', 'deterministic').strip().lower()
+SAFETY_MODAL_RISK_URL = os.getenv('SAFETY_MODAL_RISK_URL', '').strip()
+SAFETY_MODAL_OUTPUT_URL = os.getenv('SAFETY_MODAL_OUTPUT_URL', '').strip()
+SAFETY_MODEL_CANDIDATE = os.getenv('SAFETY_MODEL_CANDIDATE', 'Qwen/Qwen3.5-2B').strip()
+SAFETY_OUTPUT_MODEL_CANDIDATE = os.getenv('SAFETY_OUTPUT_MODEL_CANDIDATE', 'Qwen/Qwen3Guard-Gen-0.6B').strip()
+SAFETY_MODEL_TIMEOUT_SECONDS = float(os.getenv('SAFETY_MODEL_TIMEOUT_SECONDS', '15'))
+SAFETY_MAX_INPUT_TOKENS = int(os.getenv('SAFETY_MAX_INPUT_TOKENS', '4096'))
+SAFETY_MAX_OUTPUT_TOKENS = int(os.getenv('SAFETY_MAX_OUTPUT_TOKENS', '256'))
+
+# Outbox, Rolling Cooldown, OTP, and Signed Webhook Settings
+ALERT_EPISODE_COOLDOWN_SECONDS = int(os.getenv('ALERT_EPISODE_COOLDOWN_SECONDS', '3600'))
+ALERT_OUTBOX_MAX_ATTEMPTS = int(os.getenv('ALERT_OUTBOX_MAX_ATTEMPTS', '4'))
+SMS_MAX_RETRIES = int(os.getenv('SMS_MAX_RETRIES', str(ALERT_OUTBOX_MAX_ATTEMPTS - 1)))
+SMS_COOLDOWN_SECONDS = int(os.getenv('SMS_COOLDOWN_SECONDS', str(ALERT_EPISODE_COOLDOWN_SECONDS)))
+if not 0 <= SMS_MAX_RETRIES <= 10 or SMS_COOLDOWN_SECONDS < 0:
+    raise RuntimeError('Invalid SMS retry or cooldown configuration.')
+ALERT_OUTBOX_LEASE_SECONDS = int(os.getenv('ALERT_OUTBOX_LEASE_SECONDS', '60'))
+ALERT_OUTBOX_BASE_BACKOFF_SECONDS = int(os.getenv('ALERT_OUTBOX_BASE_BACKOFF_SECONDS', '30'))
+MINDCARE_OUTBOX_ASYNC_THREAD = _env_bool('MINDCARE_OUTBOX_ASYNC_THREAD', False)
+RISK_CASE_OVERDUE_ACK_MINUTES = int(os.getenv('RISK_CASE_OVERDUE_ACK_MINUTES', '15'))
+TRUSTED_CONTACT_OTP_TTL_SECONDS = int(os.getenv('TRUSTED_CONTACT_OTP_TTL_SECONDS', '600'))
+TRUSTED_CONTACT_OTP_MAX_ATTEMPTS = int(os.getenv('TRUSTED_CONTACT_OTP_MAX_ATTEMPTS', '5'))
+SMS_WEBHOOK_SIGNING_SECRET = os.getenv('SMS_WEBHOOK_SIGNING_SECRET', '').strip()
+TWILIO_ACCOUNT_SID = os.getenv('TWILIO_ACCOUNT_SID', '').strip()
+TWILIO_AUTH_TOKEN = os.getenv('TWILIO_AUTH_TOKEN', '').strip()
+TWILIO_API_KEY_SID = os.getenv('TWILIO_API_KEY_SID', '').strip()
+TWILIO_API_KEY_SECRET = os.getenv('TWILIO_API_KEY_SECRET', '').strip()
+TWILIO_FROM_NUMBER = os.getenv('TWILIO_FROM_NUMBER', '').strip()
+TWILIO_ALPHANUMERIC_SENDER_ID = os.getenv('TWILIO_ALPHANUMERIC_SENDER_ID', '').strip()
+TWILIO_MESSAGING_SERVICE_SID = os.getenv('TWILIO_MESSAGING_SERVICE_SID', '').strip()
+TWILIO_STATUS_CALLBACK_URL = os.getenv('TWILIO_STATUS_CALLBACK_URL', '').strip()
+TWILIO_TRIAL_TEMPLATE = os.getenv('TWILIO_TRIAL_TEMPLATE', 'sms_internal_alerts').strip()
+TWILIO_TEST_PHONE_ALLOWLIST = tuple(
+    phone.strip() for phone in os.getenv('TWILIO_TEST_PHONE_ALLOWLIST', '').split(',') if phone.strip()
+)
+SMS_ALERT_TEMPLATE_VERSION = os.getenv('SMS_ALERT_TEMPLATE_VERSION', 'vi-v1').strip()
 
 # Journal image data URLs are limited to 4 MiB decoded; other JSON endpoints keep 64 KiB limits.
 DATA_UPLOAD_MAX_MEMORY_SIZE = 6 * 1024 * 1024

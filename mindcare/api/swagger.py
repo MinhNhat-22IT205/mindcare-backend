@@ -29,6 +29,7 @@ PLACEHOLDER_IDS = {
     "alert_id": "77777777-7777-4777-8777-777777777777",
     "contact_id": "88888888-8888-4888-8888-888888888888",
     "notification_id": "99999999-9999-4999-8999-999999999999",
+    "case_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
 }
 
 PUBLIC_PATHS = {
@@ -38,6 +39,7 @@ PUBLIC_PATHS = {
     "/auth/password-reset/confirm",
     "/trusted-contact-invitations/accept",
     "/trusted-contact-invitations/decline",
+    "/webhooks/sms/delivery",
 }
 
 
@@ -161,7 +163,8 @@ def _body_example(method: str, path: str) -> dict[str, Any] | None:
         },
         ("post", "/me/trusted-contacts/{contact_id}/verification-request"): {},
         ("post", "/trusted-contact-invitations/accept"): {
-            "token": "token-from-contact-invitation-email"
+            "token": "token-from-contact-invitation-email",
+            "accept_email_alerts": True,
         },
         ("post", "/trusted-contact-invitations/decline"): {
             "token": "token-from-contact-invitation-email"
@@ -181,6 +184,46 @@ def _body_example(method: str, path: str) -> dict[str, Any] | None:
         ("patch", "/admin/users/{user_id}"): {"status": "active", "role": "user"},
         ("post", "/admin/alerts/{alert_id}/assign"): {
             "reviewer_user_id": PLACEHOLDER_IDS["user_id"]
+        },
+        ("post", "/safety/trusted-contacts"): {
+            "contact_name": "Nguyễn Minh An",
+            "relationship": "close_friend",
+            "contact_type": "phone",
+            "phone_number": "0912345678",
+        },
+        ("patch", "/safety/trusted-contacts/{contact_id}"): {
+            "contact_name": "Nguyễn Minh An",
+            "consent_auto_alert": True,
+            "consent_version": "safety-v1.0",
+        },
+        ("post", "/safety/trusted-contacts/{contact_id}/verify"): {
+            "action": "send_otp",
+        },
+        ("post", "/safety/trusted-contacts/{contact_id}/report-unsafe"): {},
+        ("patch", "/safety/consent"): {
+            "journal_safety_analysis": True,
+            "trusted_contact_auto_alert": True,
+            "trusted_contact_email_alert": True,
+            "policy_version": "safety-privacy-v1.0",
+        },
+        ("patch", "/admin/risk-cases/{case_id}"): {
+            "status": "IN_PROGRESS",
+            "moderator_note": "Đã tiếp nhận và kiểm tra các nguồn dữ liệu được phép.",
+            "support_action": "Gửi tài nguyên hỗ trợ khẩn cấp",
+        },
+        ("post", "/admin/risk-cases/{case_id}/acknowledge"): {},
+        ("post", "/admin/risk-cases/{case_id}/reopen"): {},
+        ("patch", "/admin/risk-cases/{case_id}/update"): {"status": "IN_PROGRESS"},
+        ("post", "/admin/risk-cases/{case_id}/assign"): {
+            "moderator_id": PLACEHOLDER_IDS["user_id"],
+        },
+        ("post", "/admin/risk-cases/{case_id}/resolve"): {
+            "resolution_code": "SUPPORT_CONNECTED",
+            "resolution_note": "Người dùng đã kết nối với nguồn hỗ trợ phù hợp.",
+        },
+        ("post", "/webhooks/sms/delivery"): {
+            "provider_message_id": "sbx-example-001",
+            "status": "DELIVERED",
         },
     }
     return examples.get((method, path), {})
@@ -242,6 +285,7 @@ def _query_parameters(method: str, path: str) -> list[dict[str, Any]]:
         "/me/checkins", "/me/journals", "/me/analysis-runs", "/me/chat/sessions",
         "/me/alerts", "/support/alerts", "/me/notifications", "/admin/users",
         "/admin/analysis-runs", "/admin/alerts", "/community/posts/{post_id}/replies",
+        "/safety/notifications", "/admin/risk-cases",
     }
     if path in paginated:
         parameters.extend([
@@ -280,6 +324,10 @@ def _query_parameters(method: str, path: str) -> list[dict[str, Any]]:
         "/admin/users": [_query("role"), _query("status")],
         "/admin/analysis-runs": [_query("status"), _query("analysis_type")],
         "/admin/alerts": [_query("assigned", "boolean", False), _query("status", default="pending_review")],
+        "/safety/notifications": [_query("unread_only", "boolean", False)],
+        "/admin/risk-cases": [
+            _query("status"), _query("priority"), _query("assigned"), _query("overdue", "boolean", False),
+        ],
     }
     parameters.extend(extras.get(path, []))
     return parameters
@@ -436,6 +484,7 @@ def build_openapi_schema(request: HttpRequest | None = None) -> dict[str, Any]:
                         "stage": {"type": "string", "nullable": True, "enum": [*STAGES, None]},
                         "strategy": {"type": "string", "nullable": True, "enum": [*STRATEGIES, None]},
                         "status": {"type": "string", "enum": ["ok", "degraded", "safety_override"]},
+                        "fallback_kind": {"type": "string", "enum": ["invalid_response", "connection"]},
                         "feedback": {"type": "object"},
                     },
                 },

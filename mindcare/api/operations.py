@@ -12,7 +12,7 @@ from mindcare.models import AnalysisRun, SafetyAlert, User
 def users(request):
     queryset = User.objects.order_by('-created_at', '-id')
     if role := request.GET.get('role'):
-        queryset = queryset.filter(role=choice(role, {'user', 'support', 'admin'}, 'role'))
+        queryset = queryset.filter(role=choice(role, {'user', 'support', 'safety_moderator', 'admin'}, 'role'))
     if status := request.GET.get('status'):
         queryset = queryset.filter(status=choice(status, {'active', 'inactive'}, 'status'))
     return respond(request, page(request, queryset, lambda u: {
@@ -29,7 +29,7 @@ def user_detail(request, user_id):
         user = User.objects.select_for_update().filter(id=parse_uuid(user_id)).first()
         if not user:
             fail(404, 'NOT_FOUND')
-        new_role = choice(data.get('role', user.role), {'user', 'support', 'admin'}, 'role')
+        new_role = choice(data.get('role', user.role), {'user', 'support', 'safety_moderator', 'admin'}, 'role')
         new_status = choice(data.get('status', user.status), {'active', 'inactive'}, 'status')
         if user.id == request.api_user.id and (new_role != 'admin' or new_status != 'active'):
             fail(409, 'CANNOT_REMOVE_LAST_ADMIN')

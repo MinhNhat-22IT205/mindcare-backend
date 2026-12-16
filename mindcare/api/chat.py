@@ -95,12 +95,14 @@ def messages(request, session_id):
         rows = list(queryset[:limit + 1])
         more = len(rows) > limit
         rows = rows[:limit]
-        return respond(request, {'items': [{'id': str(m.id), 'role': m.role,
-                                            'reply_to_message_id': str(m.reply_to_message_id) if m.reply_to_message_id else None,
-                                            'message_type': m.message_type,
-                                            'content': decrypt(m.content),
-                                            'metadata': public_metadata(m), 'created_at': m.created_at}
-                                           for m in reversed(rows)],
+        return respond(request, {'items': [{
+            **{'id': str(m.id), 'role': m.role,
+               'reply_to_message_id': str(m.reply_to_message_id) if m.reply_to_message_id else None,
+               'message_type': m.message_type,
+               'content': decrypt(m.content),
+               'metadata': public_metadata(m), 'created_at': m.created_at},
+            **({'safety_guidance': m.metadata['safety_guidance']} if m.metadata.get('safety_guidance') else {}),
+        } for m in reversed(rows)],
                                  'next_cursor': str(rows[-1].id) if more else None})
     data = body(request, {'message', 'allow_followup_question', 'client_message_id'},
                 {'message', 'client_message_id'})

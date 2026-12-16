@@ -1,5 +1,6 @@
 import json
 import re
+import time
 from io import BytesIO
 from datetime import timedelta
 from pathlib import Path
@@ -60,8 +61,19 @@ class APITests(TestCase):
         response = self.call('post', '/api/v1/auth/login', {
             'email': 'new@example.com', 'password': 'a-long-strong-test-password!22'})
         self.assertEqual(response.status_code, 200)
-        self.assertIn('access_token', response.json()['data'])
+        session = response.json()['data']
+        self.assertEqual(session['expires_in'], 86400)
+        self.assertEqual(self.client.get('/api/v1/me', HTTP_AUTHORIZATION=f"Bearer {session['access_token']}").status_code, 200)
         self.assertEqual(self.call('get', '/api/v1/me').status_code, 401)
+
+    def test_access_token_is_valid_after_one_hour_and_expires_after_one_day(self):
+        now = int(time.time())
+        for age, expected_status in ((3600, 200), (86401, 401)):
+            with self.subTest(age=age):
+                with patch('mindcare.api.common.time.time', return_value=now - age):
+                    token = token_for(self.user)
+                response = self.client.get('/api/v1/me', HTTP_AUTHORIZATION=f'Bearer {token}')
+                self.assertEqual(response.status_code, expected_status)
 
     def test_cross_user_is_hidden_and_inactive_token_fails(self):
         check = CheckIn.objects.create(user=self.other, checkin_date=timezone.localdate(),
@@ -185,7 +197,8 @@ class APITests(TestCase):
             first = self.call('post', path, payload, self.user)
             self.assertEqual(first.status_code, 201)
             answer = first.json()['data']['assistant_message']
-            self.assertEqual(answer['metadata'], {'stage': None, 'strategy': None, 'status': 'degraded'})
+            self.assertEqual(answer['metadata'], {'stage': None, 'strategy': None, 'status': 'degraded',
+                                                  'fallback_kind': 'invalid_response'})
             self.assertNotEqual(answer['content'], 'Mình nghe bạn. Bạn muốn chia sẻ thêm không?')
             self.assertEqual(self.call('post', path, payload, self.user).json()['data']['assistant_message'], answer)
             self.assertEqual(groq_request.call_count, 1)
@@ -342,8 +355,8 @@ class RouteContractTests(SimpleTestCase):
     def test_every_documented_api_resolves(self):
         doc = (Path(settings.BASE_DIR) / 'API_Doc.md').read_text(encoding='utf-8')
         overview = doc.split('## 6. Đặc tả API chi tiết')[0]
-        routes = re.findall(r'API-\d+.*?\*\*(GET|POST|PATCH|PUT|DELETE)\*\*.*?(/(?:auth|me|support|admin|trusted-contact|community)[^ `|]*)', overview)
-        self.assertEqual(len(routes), 88)
+        routes = re.findall(r'API-\d+.*?\*\*(GET|POST|PATCH|PUT|DELETE)\*\*.*?(/(?:auth|me|support|admin|trusted-contact|community|safety|webhooks)[^ `|]*)', overview)
+        self.assertEqual(len(routes), 107)
         for method, path in routes:
             sample = re.sub(r'\{\w+\}', '11111111-1111-4111-8111-111111111111', path)
             with self.subTest(method=method, path=path):
@@ -357,7 +370,7 @@ class RouteContractTests(SimpleTestCase):
             for method, operation in path_item.items()
             if method in {'get', 'post', 'put', 'patch', 'delete'}
         ]
-        self.assertEqual(len(operations), 90)
+        self.assertEqual(len(operations), 110)
         for operation in operations:
             method = operation['operationId'].split('_', 1)[0]
             if method in {'post', 'put', 'patch'}:

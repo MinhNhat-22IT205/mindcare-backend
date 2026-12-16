@@ -12,11 +12,11 @@ from django.db import IntegrityError, transaction
 from django.utils import timezone
 from django.core.validators import validate_email
 
-from mindcare.api.common import (api, body, boolean, choice, consent,
+from mindcare.api.common import (ACCESS_TOKEN_TTL_SECONDS, api, body, boolean, choice, consent,
                                  fail, parse_datetime, parse_uuid, rate_limit, respond,
                                  text_value, token_for, valid_timezone, decrypt)
-from mindcare.models import (AlertDelivery, AnalysisReport, AnalysisRun, AnalysisSource, ChatMessage,
-                             ChatSession, CheckIn, JournalEntry, Notification,
+from mindcare.models import (AlertDelivery, AlertOutbox, AnalysisReport, AnalysisRun, AnalysisSource, ChatMessage,
+                             ChatSession, CheckIn, JournalEntry, Notification, RiskCase, RiskEvent,
                              SafetyAlert, SafetyPlan, TrustedContact, User, UserConsent,
                              CommunityPost, CommunityReply, CommunityReport, CommunityPreferences, CommunityHiddenPost)
 
@@ -76,12 +76,12 @@ def login(request):
     if user.status != 'active':
         fail(403, 'ACCOUNT_INACTIVE')
     return respond(request, {'access_token': token_for(user), 'token_type': 'Bearer',
-                             'expires_in': 1800, 'user': {
+                             'expires_in': ACCESS_TOKEN_TTL_SECONDS, 'user': {
                                  'id': str(user.id), 'role': user.role,
                                  'display_name': user.display_name}})
 
 
-@api({'POST'}, {'user', 'support', 'admin'})
+@api({'POST'}, {'user', 'support', 'safety_moderator', 'admin'})
 def logout(request):
     body(request, set())
     return respond(request, status=204)
@@ -127,7 +127,7 @@ def reset_confirm(request):
     return respond(request, status=204)
 
 
-@api({'GET', 'PATCH'}, {'user', 'support', 'admin'})
+@api({'GET', 'PATCH'}, {'user', 'support', 'safety_moderator', 'admin'})
 def profile(request):
     user = request.api_user
     if request.method == 'PATCH':
@@ -238,15 +238,26 @@ def data_deletion(request):
     if not check_password(data['password'], user.password_hash):
         fail(401, 'INVALID_PASSWORD')
     with transaction.atomic():
-        if AlertDelivery.objects.filter(alert__user=user, delivery_status='queued',
-                                        alert__status='approved').exists():
+        if (
+            AlertDelivery.objects.filter(alert__user=user, delivery_status='queued', alert__status='approved').exists()
+            or AlertOutbox.objects.filter(case__user=user, status__in=('PENDING', 'DISPATCHING', 'RETRY_PENDING')).exists()
+        ):
             fail(409, 'PENDING_ALERT_DELIVERIES')
         user.delete()
     return respond(request, status=204)
 
 
 def scope_valid(user, scope):
-    if scope in {'ai_checkin', 'ai_journal', 'ai_chat', 'chat_context'}:
+    if scope in {
+        'ai_checkin',
+        'ai_journal',
+        'ai_chat',
+        'chat_context',
+        'journal_safety_analysis',
+        'cross_source_risk_analysis',
+        'trusted_contact_auto_alert',
+        'human_review_disclosure',
+    }:
         return True
     if isinstance(scope, str) and scope.startswith('share_alert_contact:'):
         contact_id = parse_uuid(scope.split(':', 1)[1])
@@ -276,15 +287,20 @@ def consents(request):
                 AnalysisRun.objects.filter(user=user, status='completed',
                     **{f'sources__{source_field}__isnull': False}).update(status='outdated')
             if scope.startswith('share_alert_contact:'):
-                AlertDelivery.objects.filter(trusted_contact_id=scope.split(':', 1)[1],
+                cid = scope.split(':', 1)[1]
+                AlertDelivery.objects.filter(trusted_contact_id=cid,
                     alert__user=user, delivery_status='queued').update(delivery_status='cancelled')
+            if scope == 'trusted_contact_auto_alert':
+                AlertOutbox.objects.filter(recipient_type='TRUSTED_CONTACT', channel='SMS',
+                    case__user=user, status__in=('PENDING', 'RETRY_PENDING')).update(
+                        status='SUPPRESSED', last_error_code='GLOBAL_AUTO_ALERT_REVOKED')
         return respond(request, {'id': str(item.id), 'scope': scope, 'action': action,
                                  'policy_version': version, 'recorded_at': item.recorded_at,
                                  'effective': consent(user, scope)}, 201)
     scope = request.GET.get('scope')
     if scope is not None and not scope_valid(user, scope):
         fail(422, 'INVALID_SCOPE')
-    records = UserConsent.objects.filter(user=user).order_by('-recorded_at', '-id')
+    records = UserConsent.objects.filter(user=user).order_by(*UserConsent.EFFECTIVE_ORDER)
     if scope:
         records = records.filter(scope=scope)
     effective = {}

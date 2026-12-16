@@ -10,13 +10,14 @@ from urllib.request import Request, urlopen
 
 from django.conf import settings
 
-from mindcare.chat_contract import SPACE_ERROR_CODES, validate_wire_payload
+from mindcare.chat_contract import SPACE_ERROR_CODES, sanitize_diagnostics, validate_wire_payload
 
 
 class ProviderUnavailable(RuntimeError):
-    def __init__(self, message, code='MODEL_UNAVAILABLE'):
+    def __init__(self, message, code='MODEL_UNAVAILABLE', *, diagnostics=None):
         super().__init__(message)
         self.code = code if code in SPACE_ERROR_CODES else 'MODEL_UNAVAILABLE'
+        self.diagnostics = sanitize_diagnostics(diagnostics or {})
 
 
 def space_error_code(data):

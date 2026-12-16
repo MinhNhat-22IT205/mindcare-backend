@@ -10,7 +10,7 @@
 
 **Không phải hệ thống chẩn đoán, dự đoán tự hại đã được kiểm định lâm sàng hoặc dịch vụ phản ứng khẩn cấp 24/7.** Các ví dụ, điểm số và ngưỡng trong tài liệu chỉ là đề xuất kỹ thuật cần kiểm thử. Khi thiếu dữ liệu, API trả trạng thái giới hạn thay vì suy diễn. Với tín hiệu khẩn cấp, chatbot cung cấp hướng dẫn tiếp cận hỗ trợ phù hợp ngay, không chờ hoàn tất worker.
 
-- **Số bảng nghiệp vụ:** `19`; **số HTTP API được đặc tả chi tiết:** `88`; **số worker/luồng nội bộ:** `16`; **số yêu cầu hệ thống đối chiếu:** `112`.
+- **Số bảng nghiệp vụ:** `19`; **số HTTP API được đặc tả chi tiết:** `89`; **số worker/luồng nội bộ:** `16`; **số yêu cầu hệ thống đối chiếu:** `112`.
 - Các API được chọn theo **nghiệp vụ cần giao tiếp FE ↔ BE**, không tách một endpoint cho mỗi bước AI. AI Chat dùng **một model, một lần gọi suy luận cho mỗi lượt phản hồi thông thường, không fine-tuning thêm**; model chọn stage, chọn strategy và sinh phản hồi trong cùng lần gọi. Context Builder và safety chạy ở backend; emotion/analysis là nghiệp vụ riêng.
 - Các chức năng chia sẻ dữ liệu bất kỳ, support case và audit trail bền vững **chưa triển khai đầy đủ** trên đúng 14 bảng. Không tạo API giả vờ có các bảng đó.
 - Quy tắc ghi/đọc DB minh họa dưới dạng `C=Create, R=Read, U=Update, D=Delete`. Tên bảng viết hoa đúng theo ERD.
@@ -337,7 +337,7 @@ Response lỗi:
 | `API-066` | **POST** | `/admin/alerts/{alert_id}/assign` | Gán người hỗ trợ phụ trách một alert | Admin | SR-088, SR-103, SR-105 |
 | `API-067` | **GET** | `/admin/rag-index/status` | Kiểm tra trạng thái index RAG đã duyệt (mở rộng tùy chọn, ngoài AI Chat cơ bản) | Admin | SR-062, SR-063, SR-098, SR-099, SR-100 |
 
-### L. Cộng đồng — 19 API
+### L. Cộng đồng — 20 API
 
 | ID | Method | Endpoint (`/api/v1` + path) | Mô tả | Permission | Truy vết SR |
 |---|---|---|---|---|---|
@@ -360,9 +360,45 @@ Response lỗi:
 | `API-084` | **PATCH** | `/admin/community/reports/{report_id}` | Mở lại hoặc đánh dấu đã xem xét | Admin/Support | Phần mở rộng cộng đồng |
 | `API-085` | **PATCH** | `/admin/community/posts/{post_id}` | Người quản lý ẩn/hiện bài | Admin/Support | Phần mở rộng cộng đồng |
 | `API-086` | **PATCH** | `/admin/community/replies/{reply_id}` | Người quản lý ẩn/hiện phản hồi | Admin/Support | Phần mở rộng cộng đồng |
+| `API-089` | **GET** | `/community/inbox` | Hòm thư phản hồi nhận được, kèm bài gốc và phân trang | User | Phần mở rộng cộng đồng |
 
 | `API-087` | **GET** | `/me/input-reviews` | Câu hỏi Light còn chờ | User | Kiểm tra input |
 | `API-088` | **POST** | `/me/analysis-runs/{run_id}/clarification` | Trả lời/bỏ qua câu hỏi Light | User | Kiểm tra input |
+
+### M. Quản lý Rủi ro Thông minh & Cảnh báo Khẩn cấp V1 — 15 API
+
+| ID | Method | Endpoint (`/api/v1` + path) | Mô tả | Permission | Truy vết SR |
+|---|---|---|---|---|---|
+| `API-090` | **GET** | `/safety/trusted-contacts` | Danh sách liên hệ tin cậy và trạng thái cảnh báo tự động | User | Risk Management V1 |
+| `API-091` | **POST** | `/safety/trusted-contacts` | Thêm liên hệ tin cậy (hỗ trợ số điện thoại & email) | User | Risk Management V1 |
+| `API-092` | **PATCH** | `/safety/trusted-contacts/{contact_id}` | Cập nhật liên hệ, bật/tắt cảnh báo tự động, báo cáo liên hệ không an toàn | User | Risk Management V1 |
+| `API-093` | **DELETE** | `/safety/trusted-contacts/{contact_id}` | Xóa liên hệ tin cậy và hủy cảnh báo đang chờ | User | Risk Management V1 |
+| `API-094` | **POST** | `/safety/trusted-contacts/{contact_id}/verify` | Gửi và xác nhận mã OTP SMS + đồng thuận người nhận | User | Risk Management V1 |
+| `API-095` | **GET** | `/safety/consent` | Xem quyền riêng tư về phân tích an toàn và cảnh báo | User | Risk Management V1 |
+| `API-096` | **PATCH** | `/safety/consent` | Cấp hoặc thu hồi quyền riêng tư về phân tích an toàn và cảnh báo | User | Risk Management V1 |
+| `API-097` | **GET** | `/safety/notifications` | Xem thông báo an toàn trong ứng dụng và trạng thái cảnh báo SMS | User / Moderator / Admin | Risk Management V1 |
+| `API-098` | **GET** | `/admin/risk-cases` | Trung tâm Quản lý Rủi ro: thống kê KPI & danh sách Risk Case | Moderator / Support / Admin | Risk Management V1 |
+| `API-099` | **GET** | `/admin/risk-cases/{case_id}` | Chi tiết Risk Case, lịch sử đánh giá, trạng thái gửi & bằng chứng tối thiểu | Moderator / Support / Admin | Risk Management V1 |
+| `API-100` | **PATCH** | `/admin/risk-cases/{case_id}` | Cập nhật tiến độ xử lý, ghi chú điều phối viên & hành động hỗ trợ | Moderator / Support | Risk Management V1 |
+| `API-101` | **POST** | `/admin/risk-cases/{case_id}/acknowledge` | Tiếp nhận xử lý Risk Case | Moderator / Support | Risk Management V1 |
+| `API-102` | **POST** | `/admin/risk-cases/{case_id}/assign` | Phân công Điều phối viên An toàn cho Risk Case | Moderator / Support / Admin | Risk Management V1 |
+| `API-103` | **POST** | `/admin/risk-cases/{case_id}/resolve` | Đóng/giải quyết Risk Case theo mã kết quả | Moderator / Support | Risk Management V1 |
+| `API-104` | **POST** | `/webhooks/sms/delivery` | Webhook có chữ ký HMAC nhận biên nhận trạng thái gửi SMS | Signed Webhook | Risk Management V1 |
+| `API-105` | **POST** | `/safety/trusted-contacts/{contact_id}/report-unsafe` | Vô hiệu hóa liên hệ và hủy các cảnh báo đang chờ | User | Risk Management V1 |
+| `API-106` | **GET** | `/admin/risk-cases/metrics` | Thống kê hồ sơ và tình trạng gửi thông báo | Moderator / Support / Admin | Risk Management V1 |
+| `API-107` | **PATCH** | `/admin/risk-cases/{case_id}/update` | Cập nhật trạng thái và ghi chú hồ sơ | Moderator / Support | Risk Management V1 |
+
+Trong Sandbox, số thử nghiệm nằm trong dải `+12025550100` đến `+12025550199`. `send_otp` trả mã thử nghiệm trong `sandbox_otp_preview`. `confirm_otp` cần `otp_code` và `recipient_accepted`. Xác minh Sandbox chỉ có hiệu lực trong Sandbox. Cảnh báo tự động cần quyền tổng trong Cài đặt và quyền riêng của từng liên hệ. Chạy `python manage.py process_alert_outbox --once` để xử lý các mục đến hạn hoặc chạy cùng lệnh bỏ `--once` để dùng worker liên tục.
+
+Twilio gửi biên nhận qua `POST /api/webhooks/twilio/sms/status/`. Endpoint này dùng chữ ký Twilio và URL HTTPS công khai đã cấu hình. [Cấu hình Twilio Trial, webhook và triển khai](docs/twilio-sms.md)
+
+Kênh email tự động hoạt động khi `TRUSTED_CONTACT_EMAIL_ALERT_ENABLED=true` và backend đang dùng SMTP. Người dùng bật `trusted_contact_email_alert` trong `/safety/consent`. Người liên hệ xác nhận thư mời với `accept_email_alerts=true` tại `/trusted-contact-invitations/accept`, sau đó người dùng bật `consent_auto_email_alert` trên liên hệ tương ứng. Liên hệ email cũ có thể nhận lại lời mời để chọn quyền này. Worker `process_alert_outbox` kiểm tra lại quyền trước khi gửi. `GET /safety/notifications` trả `channel` để phân biệt `EMAIL` và `SMS`. Trạng thái email `PROVIDER_ACCEPTED` chỉ xác nhận máy chủ SMTP nhận thư.
+
+Để kiểm tra local, đặt `MINDCARE_CONTACT_INVITATION_URL=http://localhost:3000/contact-invitation` nếu bạn mở thư trên cùng máy chạy frontend. Sau khi cấp quyền ở cả hai phía, dùng một tình huống giả lập trên chatbot. Backend lên lịch xử lý email mới ở luồng nền sau khi lưu hồ sơ. Worker `process_alert_outbox` vẫn có thể xử lý các mục còn chờ nếu tiến trình web khởi động lại. Thư cảnh báo không chứa đoạn chat hoặc chẩn đoán.
+
+Mặc định, mỗi người liên hệ nhận một email cho mỗi hồ sơ đủ điều kiện, với khoảng chờ giữa các hồ sơ. Để demo nhiều lượt trong cùng hồ sơ, bật `TRUSTED_CONTACT_EMAIL_REPEAT_PER_EVENT=true` trong `.env` của môi trường test. Mỗi sự kiện rủi ro mới đủ điều kiện có tối đa một email cho mỗi liên hệ. Gửi lại cùng yêu cầu không tạo thư trùng. Biến này chỉ áp dụng cho email.
+
+Chat trả `safety_guidance` ở cấp lượt và ở từng tin nhắn liên quan trong lịch sử. Lượt ghi nhật ký hoặc check-in có thể trả `safety_assessment`. Các payload từ lượt ghi nhận trạng thái vào thời điểm trả kết quả. `GET /safety/notifications` trả trạng thái SMS mới nhất. Điều phối viên chỉ thấy trích đoạn còn tương ứng với phiên bản nguồn đã đánh giá khi quyền xem nội dung vẫn còn hiệu lực.
 
 ## 6. Đặc tả API chi tiết
 
@@ -458,7 +494,7 @@ Response lỗi:
 1. Rate-limit tại API gateway/cache theo IP và email (không ghi mật khẩu).
 2. Tìm USERS theo email đã chuẩn hóa; xác thực bằng check_password, trả lỗi chung khi không hợp lệ.
 3. Từ chối USERS.status khác active; xác định role từ DB, không lấy từ request.
-4. Ký JWT chứa user_id, role, issued_at, expiry và jti với khóa bảo mật; thời hạn đề xuất 30 phút.
+4. Ký JWT chứa user_id, role, issued_at, expiry và jti với khóa bảo mật. Token có hiệu lực 24 giờ từ lúc cấp.
 5. Trả JWT và thông tin tối thiểu; mọi API protected kiểm tra chữ ký và trạng thái USERS ở thời điểm xử lý.
 
 **Validation / quyền bắt buộc:**
@@ -473,7 +509,7 @@ Response lỗi:
   "data": {
     "access_token": "<jwt_access_token>",
     "token_type": "Bearer",
-    "expires_in": 1800,
+    "expires_in": 86400,
     "user": {
       "id": "11111111-1111-4111-8111-111111111111",
       "role": "user",
@@ -5042,7 +5078,7 @@ POST/PATCH nhận `content` (tối đa 10.000 ký tự), `experienced_at` và:
 
 Hai cờ AI của bản ghi mặc định true để giữ tương thích dữ liệu/API main cũ; FE luôn gửi lựa chọn rõ ràng. Quyền thực tế là **consent chung còn hiệu lực VÀ cờ từng bản ghi**. False loại bản ghi khỏi phân tích lịch sử Light/Deep và context AI; kiểm tra input cục bộ lúc lưu vẫn chạy để phản hồi trực tiếp và mở luồng an toàn; thay đổi metadata đánh dấu report phụ thuộc outdated. Cờ true không tự cấp consent và không tự chạy model. Dashboard số liệu tự báo cáo vẫn đọc dữ liệu cá nhân như trước. Export chứa metadata/ảnh và dữ liệu cộng đồng do chính người dùng tạo; xóa tài khoản cascade các bản ghi mới.
 
-### Hợp đồng cộng đồng (`API-068` đến `API-086`)
+### Hợp đồng cộng đồng (`API-068` đến `API-086`, `API-089`)
 
 Tất cả yêu cầu cần JWT. Bảng tin/đăng bài chỉ dành cho role user. API quản lý dành cho admin/support. Nội dung đăng được công khai ngay dưới biệt danh ổn định dựa trên HMAC UUID; API công khai không trả email, tên thật hay user ID. Người dùng vẫn có thể tự nhập thông tin cá nhân vào văn bản. Không có AI kiểm duyệt/chấm điểm rủi ro; `moderation=not_automatically_assessed`.
 
@@ -5052,7 +5088,9 @@ GET `/community/posts` nhận `mine=true|false` (mặc định false), `topic`, 
 
 POST/PATCH phản hồi nhận `{content}` tối đa 2.000 ký tự; PATCH/DELETE chỉ chủ phản hồi. GET phản hồi phân trang, cũ nhất trước; chỉ hiển thị published hoặc phản hồi hidden của chính người xem. Bài đóng phản hồi hoặc hidden không nhận phản hồi mới (409 `REPLIES_DISABLED`). Response phản hồi gồm `id, post_id, alias, content, status, is_own, created_at, updated_at`. Xóa bài cascade phản hồi/báo cáo.
 
-GET/PUT preferences trả `{blocked_topics, available_topics}`; PUT nhận `{blocked_topics: [...]}`. POST/DELETE hide trả 204. Ẩn cá nhân không đổi trạng thái công khai và không chặn xem chi tiết qua ID.
+GET `/community/inbox` (`API-089`) cần JWT role user, nhận `page` (mặc định 1), `limit` (mặc định 20, từ 1 đến 100), trả `{items, page, limit, total}` trong envelope `data`/`meta` chuẩn. Mỗi item gồm các trường response phản hồi ở trên và `post` lồng đầy đủ response bài gốc; sắp xếp phản hồi mới nhất trước theo `created_at`, rồi `id`. Chỉ trả phản hồi `published` của người khác vào bài do tài khoản hiện tại viết, loại phản hồi tự gửi và phản hồi hidden; chủ bài vẫn nhận được phản hồi đã công khai khi bài gốc bị người quản lý ẩn. `post.reply_count` đếm mọi phản hồi published của bài, gồm cả phản hồi tự gửi.
+
+GET/PUT preferences trả `{blocked_topics, available_topics}`; PUT nhận `{blocked_topics: [...]}`. GET trả `blocked_topics=[]` nếu chưa lưu tùy chọn, không tạo bản ghi. POST/DELETE hide trả 204. Ẩn cá nhân không đổi trạng thái công khai và không chặn xem chi tiết qua ID.
 
 POST report nhận `{reason}` tối đa 1.000 ký tự, trả `{id, status, message}`. Mỗi người chỉ có một báo cáo cho mỗi bài/phản hồi: tạo 201, gửi lại 200, không tự ẩn nội dung. Rate limit: đăng bài 10/giờ, phản hồi 30/giờ, báo cáo 20/giờ/người.
 

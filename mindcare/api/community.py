@@ -4,7 +4,8 @@ import hmac
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Count, Q
+from django.db.models import Count, IntegerField, OuterRef, Q, Subquery
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 from mindcare.api.common import (api, body, boolean, choice, fail, owned, page, parse_uuid,
@@ -125,6 +126,28 @@ def replies(request, post_id):
     return respond(request, reply_data(reply, user), 201)
 
 
+@api({'GET'}, {'user'})
+def inbox(request):
+    user = request.api_user
+    published_reply_counts = (CommunityReply.objects
+        .filter(post_id=OuterRef('post_id'), status='published')
+        .order_by().values('post_id').annotate(total=Count('id')).values('total'))
+    queryset = (CommunityReply.objects
+        .filter(post__user=user, status='published').exclude(user=user)
+        .select_related('post')
+        .annotate(post_reply_count=Coalesce(
+            Subquery(published_reply_counts, output_field=IntegerField()), 0))
+        .order_by('-created_at', '-id'))
+
+    def serialize(reply):
+        # The post author can still read their own hidden posts. Only published
+        # replies from other users belong in their received-mail inbox.
+        reply.post.reply_count = reply.post_reply_count
+        return {**reply_data(reply, user), 'post': post_data(reply.post, user)}
+
+    return respond(request, page(request, queryset, serialize))
+
+
 @api({'PATCH', 'DELETE'}, {'user'})
 def reply_detail(request, reply_id):
     reply = owned(CommunityReply, request.api_user, reply_id)
@@ -139,15 +162,18 @@ def reply_detail(request, reply_id):
 
 @api({'GET', 'PUT'}, {'user'})
 def preferences(request):
-    prefs, _ = CommunityPreferences.objects.get_or_create(user=request.api_user)
     if request.method == 'PUT':
         data = body(request, {'blocked_topics'}, {'blocked_topics'})
         topics = data['blocked_topics']
         if not isinstance(topics, list) or len(topics) > len(TOPICS) or any(topic not in TOPICS for topic in topics):
             fail(422, 'INVALID_TOPIC')
+        prefs, _ = CommunityPreferences.objects.get_or_create(user=request.api_user)
         prefs.blocked_topics = list(dict.fromkeys(topics))
         prefs.save(update_fields=['blocked_topics'])
-    return respond(request, {'blocked_topics': prefs.blocked_topics, 'available_topics': list(TOPICS)})
+    else:
+        prefs = CommunityPreferences.objects.filter(user=request.api_user).first()
+    return respond(request, {'blocked_topics': prefs.blocked_topics if prefs else [],
+                             'available_topics': list(TOPICS)})
 
 
 @api({'POST', 'DELETE'}, {'user'})

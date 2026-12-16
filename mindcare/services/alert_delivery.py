@@ -16,6 +16,7 @@ def deliver_queued_alert(alert_id, sender=None):
         contact = delivery.trusted_contact
         if (alert.status != 'approved' or contact is None or
                 contact.user_id != alert.user_id or contact.verification_status != 'verified' or
+                not contact.is_active or not contact.is_safe_contact or
                 not consent(alert.user, f'share_alert_contact:{contact.id}')):
             delivery.delivery_status = 'cancelled'
             delivery.save(update_fields=['delivery_status'])
