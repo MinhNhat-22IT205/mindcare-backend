@@ -16,8 +16,12 @@ def contact_email_alert_scope(contact_id):
 
 
 def email_alert_delivery_available():
-    return (settings.TRUSTED_CONTACT_EMAIL_ALERT_ENABLED
-            and settings.EMAIL_BACKEND == 'django.core.mail.backends.smtp.EmailBackend')
+    if not settings.TRUSTED_CONTACT_EMAIL_ALERT_ENABLED:
+        return False
+    if settings.EMAIL_BACKEND == 'django.core.mail.backends.smtp.EmailBackend':
+        return True
+    return (settings.EMAIL_BACKEND == 'mindcare.notifications.resend_backend.ResendEmailBackend'
+            and bool((getattr(settings, 'RESEND_API_KEY', '') or '').strip()))
 
 
 def safe_alert_contact(contact, risk_type):

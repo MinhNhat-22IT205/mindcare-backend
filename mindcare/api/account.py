@@ -92,8 +92,11 @@ def reset_request(request):
     data = body(request, {'email'}, {'email'})
     email = normalized_email(data['email'])
     rate_limit(request, 'reset', 5, 3600, email)
+    resend_ready = (settings.EMAIL_BACKEND == 'mindcare.notifications.resend_backend.ResendEmailBackend'
+                    and bool((getattr(settings, 'RESEND_API_KEY', '') or '').strip()))
     if (not getattr(settings, 'MINDCARE_PASSWORD_RESET_URL', '') or
-            (not settings.EMAIL_HOST and not settings.EMAIL_BACKEND.endswith('locmem.EmailBackend'))):
+            (not settings.EMAIL_HOST and not settings.EMAIL_BACKEND.endswith('locmem.EmailBackend')
+             and not resend_ready)):
         fail(503, 'MAIL_PROVIDER_UNAVAILABLE')
     user = User.objects.filter(email__iexact=email, status='active').first()
     if user:

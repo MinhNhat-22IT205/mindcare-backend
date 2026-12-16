@@ -554,7 +554,9 @@ def _dispatch_trusted_contact_email(item: AlertOutbox) -> str:
         else:
             address = decrypt(contact.contact_value_encrypted)
             item.masked_recipient = f'{address[:1]}***@***'
-            item.provider_name = 'DJANGO_SMTP'
+            item.provider_name = ('RESEND' if settings.EMAIL_BACKEND
+                                  == 'mindcare.notifications.resend_backend.ResendEmailBackend'
+                                  else 'DJANGO_SMTP')
             try:
                 accepted = send_mail(
                     'MindCare — Nhờ bạn hỏi thăm người liên hệ', format_emergency_sms(user.display_name),
@@ -563,10 +565,13 @@ def _dispatch_trusted_contact_email(item: AlertOutbox) -> str:
             except SMTPResponseException as error:
                 item.status = 'FAILED'
                 item.last_error_code = f'SMTP_{error.smtp_code}'
+            except Exception:
+                item.status = 'FAILED'
+                item.last_error_code = 'EMAIL_SEND_FAILED'
             else:
                 item.status = 'PROVIDER_ACCEPTED' if accepted == 1 else 'FAILED'
                 item.provider_status = 'accepted' if accepted == 1 else ''
-                item.last_error_code = '' if accepted == 1 else 'SMTP_DID_NOT_ACCEPT'
+                item.last_error_code = '' if accepted == 1 else 'EMAIL_NOT_ACCEPTED'
     item.lease_owner = ''
     item.leased_until = None
     item.save(update_fields=[
