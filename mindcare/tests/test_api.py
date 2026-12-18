@@ -370,7 +370,7 @@ class RouteContractTests(SimpleTestCase):
             for method, operation in path_item.items()
             if method in {'get', 'post', 'put', 'patch', 'delete'}
         ]
-        self.assertEqual(len(operations), 110)
+        self.assertEqual(len(operations), 119)
         for operation in operations:
             method = operation['operationId'].split('_', 1)[0]
             if method in {'post', 'put', 'patch'}:

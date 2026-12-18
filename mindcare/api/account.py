@@ -16,7 +16,7 @@ from mindcare.api.common import (ACCESS_TOKEN_TTL_SECONDS, api, body, boolean, c
                                  fail, parse_datetime, parse_uuid, rate_limit, respond,
                                  text_value, token_for, valid_timezone, decrypt)
 from mindcare.models import (AlertDelivery, AlertOutbox, AnalysisReport, AnalysisRun, AnalysisSource, ChatMessage,
-                             ChatSession, CheckIn, JournalEntry, Notification, RiskCase, RiskEvent,
+                             ChatSession, CheckIn, ConsultationSlot, ExpertProfile, JournalEntry, Notification, RiskCase, RiskEvent,
                              SafetyAlert, SafetyPlan, TrustedContact, User, UserConsent,
                              CommunityPost, CommunityReply, CommunityReport, CommunityPreferences, CommunityHiddenPost)
 
@@ -173,6 +173,7 @@ def data_export(request):
     include_chat = request.GET.get('include_chat', 'true') == 'true'
     include_reports = request.GET.get('include_reports', 'true') == 'true'
     from mindcare.api.records import journal_data
+    from mindcare.services.consultation import user_bookings
     payload = {'version': 2, 'exported_at': timezone.now(), 'user': public_user(user),
                'check_ins': list(CheckIn.objects.filter(user=user).values()),
                'journals': [journal_data(item) for item in JournalEntry.objects.filter(user=user)],
@@ -198,7 +199,12 @@ def data_export(request):
                'alert_deliveries': list(AlertDelivery.objects.filter(alert__user=user).values(
                    'id', 'alert_id', 'channel', 'delivery_status', 'sent_at', 'delivered_at')),
                'notifications': list(Notification.objects.filter(user=user).values(
-                   'id', 'notification_type', 'title', 'safe_message', 'created_at'))}
+                   'id', 'notification_type', 'title', 'safe_message', 'created_at')),
+               'consultation_bookings': list(user_bookings(user.pk).values(
+                   'id', 'mode', 'status', 'start_at', 'end_at', 'created_at', 'updated_at')),
+               'consultation_profile': ExpertProfile.objects.filter(user=user).values(
+                   'id', 'display_name', 'specialty', 'bio', 'is_active').first(),
+               'consultation_slots': list(ConsultationSlot.objects.filter(expert__user=user).values('id', 'start_at', 'end_at'))}
     if include_chat:
         payload['chat_sessions'] = list(ChatSession.objects.filter(user=user).values('id', 'title', 'created_at'))
         payload['chat_messages'] = [{'id': m.id, 'session_id': m.session_id, 'role': m.role,

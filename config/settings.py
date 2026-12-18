@@ -349,3 +349,20 @@ SMS_ALERT_TEMPLATE_VERSION = os.getenv('SMS_ALERT_TEMPLATE_VERSION', 'vi-v1').st
 
 # Journal image data URLs are limited to 4 MiB decoded; other JSON endpoints keep 64 KiB limits.
 DATA_UPLOAD_MAX_MEMORY_SIZE = 6 * 1024 * 1024
+
+LIVEKIT_POC_ENABLED = _env_bool('LIVEKIT_POC_ENABLED', False)
+LIVEKIT_POC_ENVIRONMENT = os.getenv('LIVEKIT_POC_ENVIRONMENT', '').strip().lower()
+LIVEKIT_POC_ACCOUNT_IDS = frozenset(
+    value.strip() for value in os.getenv('LIVEKIT_POC_ACCOUNT_IDS', '').split(',') if value.strip()
+)
+LIVEKIT_POC_ROOM_NAMESPACE = os.getenv('LIVEKIT_POC_ROOM_NAMESPACE', '').strip()
+LIVEKIT_URL = os.getenv('LIVEKIT_URL', '').strip()
+LIVEKIT_API_KEY = os.getenv('LIVEKIT_API_KEY', '').strip()
+LIVEKIT_API_SECRET = os.getenv('LIVEKIT_API_SECRET', '').strip()
+
+CONSULTATION_ENABLED = _env_bool('CONSULTATION_ENABLED', False)
+CONSULTATION_LIVEKIT_EXPLICIT_ROOMS = _env_bool('CONSULTATION_LIVEKIT_EXPLICIT_ROOMS', False)
+CONSULTATION_LIVEKIT_URL = os.getenv('CONSULTATION_LIVEKIT_URL', '').strip()
+CONSULTATION_LIVEKIT_API_URL = os.getenv('CONSULTATION_LIVEKIT_API_URL', '').strip()
+CONSULTATION_LIVEKIT_API_KEY = os.getenv('CONSULTATION_LIVEKIT_API_KEY', '').strip()
+CONSULTATION_LIVEKIT_API_SECRET = os.getenv('CONSULTATION_LIVEKIT_API_SECRET', '').strip()

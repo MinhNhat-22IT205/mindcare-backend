@@ -553,3 +553,86 @@ class RiskActionLog(models.Model):
             models.Index(fields=['case', 'created_at'], name='risk_logs_case_time'),
             models.Index(fields=['user', '-created_at'], name='risk_logs_user_time'),
         ]
+
+
+class ExpertProfile(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='expert_profile')
+    display_name = models.CharField(max_length=160)
+    specialty = models.CharField(max_length=160)
+    bio = models.CharField(max_length=800, blank=True)
+    is_active = models.BooleanField(default=False)
+
+    class Meta:
+        db_table = 'expert_profiles'
+
+    def __str__(self):
+        return self.display_name
+
+
+class ConsultationBooking(models.Model):
+    class Status(models.TextChoices):
+        REQUESTED = 'REQUESTED'
+        CONFIRMED = 'CONFIRMED'
+        REJECTED = 'REJECTED'
+        CANCELLED = 'CANCELLED'
+        COMPLETED = 'COMPLETED'
+
+    class Mode(models.TextChoices):
+        VOICE = 'VOICE'
+        VIDEO = 'VIDEO'
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='consultation_bookings')
+    expert = models.ForeignKey(ExpertProfile, on_delete=models.CASCADE, related_name='bookings')
+    mode = models.CharField(max_length=8, choices=Mode.choices)
+    status = models.CharField(max_length=12, choices=Status.choices, default=Status.REQUESTED)
+    start_at = models.DateTimeField()
+    end_at = models.DateTimeField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'consultation_bookings'
+        indexes = [
+            models.Index(fields=['user', 'start_at', 'end_at'], name='consult_booking_user_window'),
+            models.Index(fields=['expert', 'start_at', 'end_at'], name='consult_booking_expert_window'),
+        ]
+        constraints = [
+            models.CheckConstraint(condition=Q(end_at__gt=models.F('start_at')), name='consult_booking_valid_range'),
+            models.CheckConstraint(condition=Q(status__in=[
+                'REQUESTED', 'CONFIRMED', 'REJECTED', 'CANCELLED', 'COMPLETED',
+            ]), name='consult_booking_valid_status'),
+            models.CheckConstraint(condition=Q(mode__in=['VOICE', 'VIDEO']), name='consult_booking_valid_mode'),
+        ]
+
+
+class ConsultationRoom(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    # Preserve the opaque cleanup record if an account or booking is deleted.
+    booking = models.OneToOneField(ConsultationBooking, on_delete=models.SET_NULL,
+                                  related_name='room', null=True)
+    end_at = models.DateTimeField(db_index=True)
+    provisioned = models.BooleanField(default=False)
+    last_close_attempt_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = 'consultation_rooms'
+
+    @property
+    def provider_name(self):
+        return f'consult-{self.pk.hex}'
+
+
+class ConsultationSlot(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    expert = models.ForeignKey(ExpertProfile, on_delete=models.CASCADE, related_name='slots')
+    start_at = models.DateTimeField(db_index=True)
+    end_at = models.DateTimeField()
+
+    class Meta:
+        db_table = 'consultation_slots'
+        constraints = [
+            models.UniqueConstraint(fields=['expert', 'start_at'], name='consult_slot_expert_start_unique'),
+            models.CheckConstraint(condition=Q(end_at__gt=models.F('start_at')), name='consult_slot_valid_range'),
+        ]

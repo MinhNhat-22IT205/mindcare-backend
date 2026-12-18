@@ -1,9 +1,17 @@
 from django.urls import path
 
 from mindcare.api import account, chat, community, insights, operations, records, risk_safety, safety, input_reviews
+from mindcare.api import call_poc, consultation
 
 
 urlpatterns = [
+    path('dev/call-poc/token', call_poc.issue_token),
+    path('consultations/experts', consultation.experts),
+    path('consultations/availability', consultation.availability),
+    path('consultations/availability/<uuid:slot_id>', consultation.availability_slot),
+    path('consultations/bookings', consultation.bookings),
+    path('consultations/bookings/<uuid:booking_id>/status', consultation.booking_status),
+    path('consultations/bookings/<uuid:booking_id>/token', consultation.booking_token),
     path('community/inbox', community.inbox),
     path('community/posts', community.posts),
     path('community/posts/<uuid:post_id>', community.post_detail),

@@ -30,6 +30,8 @@ PLACEHOLDER_IDS = {
     "contact_id": "88888888-8888-4888-8888-888888888888",
     "notification_id": "99999999-9999-4999-8999-999999999999",
     "case_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "booking_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    "slot_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
 }
 
 PUBLIC_PATHS = {
@@ -64,6 +66,12 @@ def _body_example(method: str, path: str) -> dict[str, Any] | None:
         return {'title': 'Một ngày của mình', 'content': 'Hôm nay mình muốn chia sẻ...', 'topic': 'Cảm xúc', 'replies_allowed': True}
 
     examples: dict[tuple[str, str], dict[str, Any]] = {
+        ("post", "/dev/call-poc/token"): {"mode": "VOICE"},
+        ("post", "/consultations/availability"): {"start_at": "2030-01-01T09:00:00+07:00"},
+        ("post", "/consultations/bookings"): {"expert_id": PLACEHOLDER_IDS["user_id"],
+                                                "start_at": "2030-01-01T09:00:00+07:00", "mode": "VIDEO"},
+        ("post", "/consultations/bookings/{booking_id}/status"): {"action": "cancel"},
+        ("post", "/consultations/bookings/{booking_id}/token"): {},
         ("post", "/auth/register"): {
             "email": "swagger@example.com",
             "password": "Swagger123!",
@@ -286,6 +294,7 @@ def _query_parameters(method: str, path: str) -> list[dict[str, Any]]:
         "/me/alerts", "/support/alerts", "/me/notifications", "/admin/users",
         "/admin/analysis-runs", "/admin/alerts", "/community/posts/{post_id}/replies",
         "/safety/notifications", "/admin/risk-cases",
+        "/consultations/experts", "/consultations/bookings",
     }
     if path in paginated:
         parameters.extend([
@@ -302,6 +311,11 @@ def _query_parameters(method: str, path: str) -> list[dict[str, Any]]:
     if path in date_filtered:
         parameters.extend([_query("from", "string", None, format="date"),
                            _query("to", "string", None, format="date")])
+    if path == '/consultations/availability':
+        parameters.extend([
+            {**_query('from', 'string', '2030-01-01T00:00:00+07:00', format='date-time'), 'required': True},
+            {**_query('to', 'string', '2030-02-01T00:00:00+07:00', format='date-time'), 'required': True},
+        ])
 
     extras: dict[str, list[dict[str, Any]]] = {
         "/me/preferences": [],
@@ -399,6 +413,17 @@ def _operation(method: str, path: str, path_parameters: list[dict[str, Any]]) ->
             "Safety Check + session history/context → one ESConv generation → local output validation. "
             "Returns stage/strategy/status; fallback labels are null. Requires the updated Space API."
         )
+
+    if path.startswith('/consultations/') and method == 'post':
+        operation['responses']['409'] = {'description': 'Booking conflict, invalid transition, or closed call window'}
+        if path in {'/consultations/bookings', '/consultations/availability'}:
+            operation['responses']['201'] = operation['responses'].pop('200')
+        if path.endswith('/token'):
+            operation['responses']['503'] = {'$ref': '#/components/responses/ServiceUnavailable'}
+    if path == '/consultations/availability/{slot_id}' and method == 'delete':
+        operation['responses'].pop('200')
+        operation['responses']['204'] = {'description': 'Availability removed'}
+        operation['responses']['409'] = {'description': 'An active booking still reserves this slot'}
 
     example = _body_example(method, path)
     if example is not None:
