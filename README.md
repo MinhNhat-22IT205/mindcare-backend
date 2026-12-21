@@ -2,6 +2,8 @@
 
 See [DEVELOP_GUIDE.md](DEVELOP_GUIDE.md) for local development setup and run instructions.
 
+For Docker deployment on EC2 with Coolify, see [deploy/coolify.md](deploy/coolify.md).
+
 AI reports in Statistics use free text models via OpenRouter. Set backend
 `OPENROUTER_API_KEY` (see `.env.example`) and run `python manage.py process_analysis_jobs`
 alongside the web server. An empty `OPENROUTER_REPORT_MODEL` selects an available
