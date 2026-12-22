@@ -80,6 +80,59 @@ dài, thêm `--once` để xử lý đợt hiện tại rồi thoát. Tắt HTTP
 worker vì chúng không mở cổng web. Chỉ bật chức năng tương ứng sau khi đã cấu hình
 các tiến trình này.
 
+### Tạo worker trên Coolify bằng Docker build target
+
+Dockerfile cung cấp các target sau. Nếu để trống target, image mặc định vẫn chạy web.
+
+| Tên resource gợi ý | Docker build target | Tiến trình |
+| --- | --- | --- |
+| `mindcare-analysis-worker` | `analysis-worker` | `python manage.py process_analysis_jobs` |
+| `mindcare-alert-worker` | `alert-worker` | `python manage.py process_alert_outbox` |
+| `mindcare-consultation-worker` | `consultation-worker` | `python manage.py process_consultation_rooms` |
+| `mindcare-backend` | `web` hoặc để trống | Gunicorn web API |
+
+Với mỗi worker cần sử dụng:
+
+1. Trong cùng project/environment của backend, tạo Git application mới, chọn
+   repository `MinhNhat-22IT205/mindcare-backend`, branch `feature/aws-deploy`.
+2. Chọn Build Pack `Dockerfile`, Base Directory `/`, Dockerfile Location `/Dockerfile`.
+3. Vào General, đặt **Docker build target stage** đúng tên target ở bảng trên.
+   Giữ các command override trống vì CMD đã được định nghĩa trong từng target.
+4. Xóa domain tự sinh trong Domains. Không cấu hình public port mapping. Nếu form
+   bắt buộc Ports Exposes thì có thể giữ `8000`; worker không mở listener HTTP và
+   không cần mở port mới trong EC2 Security Group.
+5. Tắt HTTP Healthcheck; bỏ các deployment command migration nếu duplicate resource web.
+6. Copy runtime environment từ backend hoặc dùng shared variables. Giữ giống hệt
+   `DATABASE_URL`, `DJANGO_SECRET_KEY`, `MINDCARE_DATA_ENCRYPTION_KEY`, feature flags
+   và provider config; secret chỉ cần runtime. Worker phải kết nối được cùng PostgreSQL
+   và dùng schema đã migrate bởi backend. Không tạo database riêng cho worker.
+7. Để một replica ban đầu, đặt restart policy `unless-stopped` nếu có tùy chọn này,
+   Save rồi Deploy. Kiểm tra Runtime Logs trước khi bật thêm worker.
+
+Worker báo cáo cần `OPENROUTER_API_KEY` hợp lệ khi dùng analyzer mặc định;
+`OPENROUTER_REPORT_MODEL` giữ giống backend. Log khởi động thành công có
+`AI report worker ready`. Tạo một báo cáo từ FE rồi kiểm tra trạng thái hoàn tất.
+
+Worker outbox cần cùng cấu hình SMTP/Twilio và `ALERT_DELIVERY_MODE` với backend.
+Giữ `MINDCARE_OUTBOX_ASYNC_THREAD=false` khi dùng worker riêng. Log khởi động có
+`AlertOutbox worker ready`. Worker này thực sự xử lý thông báo đang chờ, vì vậy
+giữ nguyên mode hiện tại thay vì tự đổi sang LIVE trong lúc thiết lập worker.
+
+Chỉ deploy worker consultation khi đã bật tư vấn và cấu hình đủ LiveKit tương ứng;
+nếu thiếu cấu hình, command sẽ thoát với `Consultation LiveKit is not configured.`.
+
+Không chạy các worker lâu dài bằng Terminal của container web. Terminal chỉ dùng
+cho thao tác một lần; worker cần resource riêng để Coolify quản lý vòng đời.
+Redeploy các resource worker cùng phiên bản code với backend khi phát hành.
+
+Kiểm tra target trên máy có Docker:
+
+```sh
+docker build --target analysis-worker -t mindcare-analysis-worker .
+docker run --rm mindcare-analysis-worker python manage.py process_analysis_jobs --help
+docker run --rm --env-file .env.coolify mindcare-analysis-worker
+```
+
 ## Kiểm tra image trước khi deploy
 
 ```sh

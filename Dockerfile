@@ -1,4 +1,4 @@
-FROM python:3.12-slim
+FROM python:3.12-slim AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -22,3 +22,16 @@ USER mindcare
 EXPOSE 8000
 
 CMD ["gunicorn", "--config", "gunicorn.conf.py", "config.wsgi:application"]
+
+# Select one worker target per Coolify application. Workers do not serve HTTP.
+FROM runtime AS analysis-worker
+CMD ["python", "manage.py", "process_analysis_jobs"]
+
+FROM runtime AS alert-worker
+CMD ["python", "manage.py", "process_alert_outbox"]
+
+FROM runtime AS consultation-worker
+CMD ["python", "manage.py", "process_consultation_rooms"]
+
+# Keep the web server as the default when no build target is selected.
+FROM runtime AS web
